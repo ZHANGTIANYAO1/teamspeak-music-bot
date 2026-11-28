@@ -229,6 +229,16 @@ function getPlaybackUserAgent(cookie: string): string {
   }
 }
 
+interface NeteasePlaylistSummary {
+  id: string | number;
+  name: string;
+  coverImgUrl?: string;
+  picUrl?: string;
+  trackCount?: number;
+  cloudTrackCount?: number;
+  trackIds?: { id: string | number }[] | null;
+}
+
 export class NeteaseProvider implements MusicProvider {
   readonly platform = "netease" as const;
   private api: AxiosInstance;
@@ -256,13 +266,35 @@ export class NeteaseProvider implements MusicProvider {
     return this.cookie ? { cookie: this.cookie } : {};
   }
 
+  private async mapPlaylistCards(rows: NeteasePlaylistSummary[], cookie: Record<string, string>): Promise<Playlist[]> {
+    const cards: Playlist[] = [];
+    for (const row of rows) {
+      const id = String(row.id);
+      let songCount = row.trackCount ?? 0;
+      if (Array.isArray(row.trackIds) && row.trackIds.length > 0) {
+        songCount = row.trackIds.length;
+      } else if ((row.cloudTrackCount ?? 0) > 0) {
+        // Cloud tracks can overlap the reported count or be hidden from this account.
+        try {
+          const detail = await this.getPlaylistDetail(id, cookie);
+          songCount = detail?.songCount ?? songCount;
+        } catch {
+          // Keep the list count if this playlist's detail is unavailable.
+        }
+      }
+      cards.push({ id, name: row.name, coverUrl: row.coverImgUrl ?? row.picUrl ?? "", songCount, platform: "netease" });
+    }
+    return cards;
+  }
+
   async search(query: string, limit = 20, offset = 0): Promise<SearchResult> {
+    const cookie = this.cookieParams;
     // /cloudsearch supports offset for every type. Songs, playlists (type 1000)
     // and albums (type 10) are all limit/offset-driven so the web can page past
     // the first page (playlists/albums were previously hardcoded to limit: 10).
     const [songRes, playlistRes, albumRes, artistRes] = await Promise.all([
       this.api.get("/cloudsearch", {
-        params: { keywords: query, type: 1, limit, offset, ...this.cookieParams },
+        params: { keywords: query, type: 1, limit, offset, ...cookie },
       }),
       this.api.get("/cloudsearch", {
         params: {
@@ -270,28 +302,20 @@ export class NeteaseProvider implements MusicProvider {
           type: 1000,
           limit,
           offset,
-          ...this.cookieParams,
+          ...cookie,
         },
       }),
       this.api.get("/cloudsearch", {
-        params: { keywords: query, type: 10, limit, offset, ...this.cookieParams },
+        params: { keywords: query, type: 10, limit, offset, ...cookie },
       }),
       this.api.get("/cloudsearch", {
-        params: { keywords: query, type: 100, limit, offset, ...this.cookieParams },
+        params: { keywords: query, type: 100, limit, offset, ...cookie },
       }),
     ]);
 
     const songs: Song[] = mapNeteaseSongs(songRes.data?.result?.songs);
 
-    const playlists: Playlist[] = (
-      playlistRes.data?.result?.playlists ?? []
-    ).map((p: any) => ({
-      id: String(p.id),
-      name: p.name,
-      coverUrl: p.coverImgUrl ?? "",
-      songCount: p.trackCount ?? 0,
-      platform: "netease",
-    }));
+    const playlists = await this.mapPlaylistCards(playlistRes.data?.result?.playlists ?? [], cookie);
 
     const albums = mapNeteaseAlbums(albumRes.data?.result?.albums);
 
@@ -363,16 +387,11 @@ export class NeteaseProvider implements MusicProvider {
   }
 
   async getRecommendPlaylists(): Promise<Playlist[]> {
+    const cookie = this.cookieParams;
     const res = await this.api.get("/personalized", {
-      params: { limit: 10, ...this.cookieParams },
+      params: { limit: 10, ...cookie },
     });
-    return (res.data?.result ?? []).map((p: any) => ({
-      id: String(p.id),
-      name: p.name,
-      coverUrl: p.picUrl ?? "",
-      songCount: p.trackCount ?? 0,
-      platform: "netease",
-    }));
+    return this.mapPlaylistCards(res.data?.result ?? [], cookie);
   }
 
   async getAlbumSongs(albumId: string): Promise<Song[]> {
@@ -575,9 +594,9 @@ export class NeteaseProvider implements MusicProvider {
     return mapNeteaseSongs(res.data?.data?.dailySongs);
   }
 
-  async getPlaylistDetail(playlistId: string): Promise<PlaylistDetail | null> {
+  async getPlaylistDetail(playlistId: string, cookie = this.cookieParams): Promise<PlaylistDetail | null> {
     const res = await this.api.get("/playlist/detail", {
-      params: { id: playlistId, ...this.cookieParams },
+      params: { id: playlistId, ...cookie },
     });
     const p = res.data?.playlist;
     if (!p) return null;
@@ -586,27 +605,22 @@ export class NeteaseProvider implements MusicProvider {
       name: p.name ?? "",
       description: p.description ?? "",
       coverUrl: p.coverImgUrl ?? "",
-      songCount: p.trackCount ?? 0,
+      songCount: Array.isArray(p.trackIds) ? p.trackIds.length : p.trackCount ?? 0,
     };
   }
 
   async getUserPlaylists(): Promise<Playlist[]> {
+    const cookie = this.cookieParams;
     // First get user ID from login status
     const statusRes = await this.api.get("/login/status", {
-      params: { ...this.cookieParams },
+      params: { ...cookie },
     });
     const uid = statusRes.data?.data?.profile?.userId;
     if (!uid) return [];
 
     const res = await this.api.get("/user/playlist", {
-      params: { uid, ...this.cookieParams },
+      params: { uid, ...cookie },
     });
-    return (res.data?.playlist ?? []).map((p: any) => ({
-      id: String(p.id),
-      name: p.name,
-      coverUrl: p.coverImgUrl ?? "",
-      songCount: p.trackCount ?? 0,
-      platform: "netease",
-    }));
+    return this.mapPlaylistCards(res.data?.playlist ?? [], cookie);
   }
 }
