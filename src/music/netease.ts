@@ -368,8 +368,13 @@ export class NeteaseProvider implements MusicProvider {
     const songs: Song[] = [];
     for (let offset = 0; offset < trackIds.length; offset += batchSize) {
       const ids = trackIds.slice(offset, offset + batchSize).map(track => String(track.id));
-      // The sidecar's URL-based cache cannot distinguish POST bodies.
-      const details = await this.api.post("/song/detail", { ids: ids.join(","), ...cookie }, {
+      const details = await this.api.post("/song/detail", {
+        ids: ids.join(","),
+        // Match /playlist/track/all's detail lookup; /song/detail defaults to weapi.
+        crypto: "eapi",
+        ...cookie,
+      }, {
+        // The sidecar's URL-based cache cannot distinguish POST bodies.
         headers: { "x-apicache-bypass": "1" },
       });
       if (!Array.isArray(details.data?.songs)) throw new Error("网易云返回的歌曲详情无效");

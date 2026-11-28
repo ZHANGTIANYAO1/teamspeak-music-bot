@@ -262,7 +262,7 @@ describe("NeteaseProvider.getPlaylistSongs (#200)", () => {
     expect(post).toHaveBeenCalledTimes(Math.ceil(size / 1000));
     for (let offset = 0; offset < size; offset += 1000) {
       expect(post).toHaveBeenNthCalledWith(offset / 1000 + 1, "/song/detail", {
-        ids: ids.slice(offset, offset + 1000).join(","), cookie: "MUSIC_U=test",
+        ids: ids.slice(offset, offset + 1000).join(","), cookie: "MUSIC_U=test", crypto: "eapi",
       }, { headers: { "x-apicache-bypass": "1" } });
     }
   });
