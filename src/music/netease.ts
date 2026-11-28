@@ -1,5 +1,6 @@
 import { normalizeCookie } from "./cookie-normalize.js";
 import axios, { type AxiosInstance } from "axios";
+import type { Logger } from "../logger.js";
 import { RISK_CONTROL_CODE, RiskControlError, SongUrlUnavailable } from "./provider.js";
 import type { PlayFailure } from "./provider.js";
 import type {
@@ -236,7 +237,7 @@ export class NeteaseProvider implements MusicProvider {
   private quality = "exhigh";
   private readonly baseUrl: string;
 
-  constructor(baseUrl: string) {
+  constructor(baseUrl: string, private readonly logger: Pick<Logger, "warn"> = console) {
     this.baseUrl = baseUrl;
     this.api = axios.create({
       baseURL: baseUrl,
@@ -383,6 +384,14 @@ export class NeteaseProvider implements MusicProvider {
         const song = byId.get(id);
         if (song) songs.push(song);
       }
+    }
+    if (songs.length < trackIds.length) {
+      this.logger.warn({
+        playlistId,
+        expectedCount: trackIds.length,
+        matchedCount: songs.length,
+        missingCount: trackIds.length - songs.length,
+      }, "NetEase playlist track IDs missing song details");
     }
     return songs;
   }
@@ -533,7 +542,7 @@ export class NeteaseProvider implements MusicProvider {
    * a web user's personal FM uses their own taste instead of the shared login.
    */
   withCookie(cookie: string): NeteaseProvider {
-    const view = new NeteaseProvider(this.baseUrl);
+    const view = new NeteaseProvider(this.baseUrl, this.logger);
     view.setQuality(this.quality);
     view.setCookie(cookie);
     return view;

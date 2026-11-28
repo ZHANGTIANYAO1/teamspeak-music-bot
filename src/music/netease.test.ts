@@ -239,6 +239,7 @@ describe("NeteaseProvider.search pagination", () => {
 
 describe("NeteaseProvider.getPlaylistSongs (#200)", () => {
   function playlistFixture(size: number) {
+    const warn = vi.fn();
     const ids = Array.from({ length: size }, (_, i) => i + 1);
     const get = vi.fn().mockResolvedValue({
       data: { playlist: { trackIds: ids.map(id => ({ id })) } },
@@ -246,16 +247,16 @@ describe("NeteaseProvider.getPlaylistSongs (#200)", () => {
     const post = vi.fn(async (_path: string, body: { ids: string }) => ({
       data: { songs: body.ids.split(",").reverse().map(id => ({ id: Number(id) })) },
     }));
-    const provider = new NeteaseProvider("http://x");
-    provider.setCookie("MUSIC_U=test");
+    const provider = new NeteaseProvider("http://x", { warn }).withCookie("MUSIC_U=test");
     (provider as any).api = { get, post };
-    return { provider, ids, get, post };
+    return { provider, ids, get, post, warn };
   }
 
   it.each([0, 12, 1000, 1360, 2000])("loads %i tracks in playlist order", async size => {
-    const { provider, ids, get, post } = playlistFixture(size);
+    const { provider, ids, get, post, warn } = playlistFixture(size);
     const songs = await provider.getPlaylistSongs("920292129");
     expect(songs.map(song => song.id)).toEqual(ids.map(String));
+    expect(warn).not.toHaveBeenCalled();
     expect(get.mock.calls).toEqual([["/playlist/detail", {
       params: { id: "920292129", cookie: "MUSIC_U=test" },
     }]]);
@@ -268,17 +269,21 @@ describe("NeteaseProvider.getPlaylistSongs (#200)", () => {
   });
 
   it("continues past unavailable tracks in an earlier batch", async () => {
-    const { provider, post } = playlistFixture(1002);
+    const { provider, post, warn } = playlistFixture(1002);
     post.mockResolvedValueOnce({ data: { songs: [{ id: 1 }] } });
     const songs = await provider.getPlaylistSongs("920292129");
     expect(songs.map(song => song.id)).toEqual(["1", "1001", "1002"]);
+    expect(warn.mock.calls).toEqual([[{
+      playlistId: "920292129", expectedCount: 1002, matchedCount: 3, missingCount: 999,
+    }, "NetEase playlist track IDs missing song details"]]);
   });
 
   it("propagates a failed batch instead of returning a partial playlist", async () => {
-    const { provider, post } = playlistFixture(1360);
+    const { provider, post, warn } = playlistFixture(1360);
     post.mockResolvedValueOnce({ data: { songs: [{ id: 1 }] } })
       .mockRejectedValueOnce(new Error("sidecar unavailable"));
     await expect(provider.getPlaylistSongs("920292129")).rejects.toThrow("sidecar unavailable");
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 
