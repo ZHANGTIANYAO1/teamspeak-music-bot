@@ -1,5 +1,6 @@
 import { normalizeCookie } from "./cookie-normalize.js";
 import axios, { type AxiosInstance } from "axios";
+import type { Logger } from "../logger.js";
 import { RISK_CONTROL_CODE, RiskControlError, SongUrlUnavailable } from "./provider.js";
 import type { PlayFailure } from "./provider.js";
 import type {
@@ -236,7 +237,7 @@ export class NeteaseProvider implements MusicProvider {
   private quality = "exhigh";
   private readonly baseUrl: string;
 
-  constructor(baseUrl: string) {
+  constructor(baseUrl: string, private readonly logger: Pick<Logger, "warn"> = console) {
     this.baseUrl = baseUrl;
     this.api = axios.create({
       baseURL: baseUrl,
@@ -356,10 +357,43 @@ export class NeteaseProvider implements MusicProvider {
   }
 
   async getPlaylistSongs(playlistId: string): Promise<Song[]> {
-    const res = await this.api.get("/playlist/track/all", {
-      params: { id: playlistId, ...this.cookieParams },
+    const cookie = this.cookieParams;
+    const res = await this.api.get("/playlist/detail", {
+      params: { id: playlistId, ...cookie },
     });
-    return mapNeteaseSongs(res.data?.songs);
+    const trackIds: { id: number | string }[] = res.data?.playlist?.trackIds;
+    if (!Array.isArray(trackIds)) throw new Error("网易云返回的歌单曲目列表无效");
+    // Song detail accepts at most 1000 IDs. Page over the playlist snapshot
+    // so missing details for unavailable tracks cannot hide a later batch.
+    const batchSize = 1000;
+    const songs: Song[] = [];
+    for (let offset = 0; offset < trackIds.length; offset += batchSize) {
+      const ids = trackIds.slice(offset, offset + batchSize).map(track => String(track.id));
+      const details = await this.api.post("/song/detail", {
+        ids: ids.join(","),
+        // Match /playlist/track/all's detail lookup; /song/detail defaults to weapi.
+        crypto: "eapi",
+        ...cookie,
+      }, {
+        // The sidecar's URL-based cache cannot distinguish POST bodies.
+        headers: { "x-apicache-bypass": "1" },
+      });
+      if (!Array.isArray(details.data?.songs)) throw new Error("网易云返回的歌曲详情无效");
+      const byId = new Map(mapNeteaseSongs(details.data.songs).map(song => [song.id, song]));
+      for (const id of ids) {
+        const song = byId.get(id);
+        if (song) songs.push(song);
+      }
+    }
+    if (songs.length < trackIds.length) {
+      this.logger.warn({
+        playlistId,
+        expectedCount: trackIds.length,
+        matchedCount: songs.length,
+        missingCount: trackIds.length - songs.length,
+      }, "NetEase playlist track IDs missing song details");
+    }
+    return songs;
   }
 
   async getRecommendPlaylists(): Promise<Playlist[]> {
@@ -508,7 +542,7 @@ export class NeteaseProvider implements MusicProvider {
    * a web user's personal FM uses their own taste instead of the shared login.
    */
   withCookie(cookie: string): NeteaseProvider {
-    const view = new NeteaseProvider(this.baseUrl);
+    const view = new NeteaseProvider(this.baseUrl, this.logger);
     view.setQuality(this.quality);
     view.setCookie(cookie);
     return view;
