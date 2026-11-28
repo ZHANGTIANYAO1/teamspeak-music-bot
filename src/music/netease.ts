@@ -268,22 +268,43 @@ export class NeteaseProvider implements MusicProvider {
   }
 
   private async mapPlaylistCards(rows: NeteasePlaylistSummary[], cookie: Record<string, string>): Promise<Playlist[]> {
-    const cards: Playlist[] = [];
-    for (const row of rows) {
+    const lookups: number[] = [];
+    const cards = rows.map((row, index): Playlist => {
       const id = String(row.id);
       let songCount = row.trackCount ?? 0;
       if (Array.isArray(row.trackIds) && row.trackIds.length > 0) {
         songCount = row.trackIds.length;
       } else if ((row.cloudTrackCount ?? 0) > 0) {
-        // Cloud tracks can overlap the reported count or be hidden from this account.
+        lookups.push(index);
+      }
+      return { id, name: row.name, coverUrl: row.coverImgUrl ?? row.picUrl ?? "", songCount, platform: "netease" };
+    });
+    if (lookups.length === 0) return cards;
+
+    // Count enrichment is optional: a slow detail service must not delay the
+    // whole library or search by a separate request timeout for every card.
+    const controller = new AbortController();
+    const deadline = Date.now() + 5000;
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let next = 0;
+    const enrich = async () => {
+      while (!controller.signal.aborted && Date.now() < deadline && next < lookups.length) {
+        const index = lookups[next++];
         try {
-          const detail = await this.getPlaylistDetail(id, cookie);
-          songCount = detail?.songCount ?? songCount;
+          // Cloud counts may overlap the list count or be hidden from this account.
+          const detail = await this.getPlaylistDetail(cards[index].id, cookie, controller.signal);
+          if (!controller.signal.aborted && Date.now() < deadline) {
+            cards[index].songCount = detail?.songCount ?? cards[index].songCount;
+          }
         } catch {
-          // Keep the list count if this playlist's detail is unavailable.
+          // Keep the list count on failure or cancellation at the shared deadline.
         }
       }
-      cards.push({ id, name: row.name, coverUrl: row.coverImgUrl ?? row.picUrl ?? "", songCount, platform: "netease" });
+    };
+    try {
+      await Promise.all(Array.from({ length: Math.min(4, lookups.length) }, enrich));
+    } finally {
+      clearTimeout(timer);
     }
     return cards;
   }
@@ -628,9 +649,10 @@ export class NeteaseProvider implements MusicProvider {
     return mapNeteaseSongs(res.data?.data?.dailySongs);
   }
 
-  async getPlaylistDetail(playlistId: string, cookie = this.cookieParams): Promise<PlaylistDetail | null> {
+  async getPlaylistDetail(playlistId: string, cookie = this.cookieParams, signal?: AbortSignal): Promise<PlaylistDetail | null> {
     const res = await this.api.get("/playlist/detail", {
       params: { id: playlistId, ...cookie },
+      ...(signal && { signal }),
     });
     const p = res.data?.playlist;
     if (!p) return null;
