@@ -287,6 +287,65 @@ describe("NeteaseProvider.getPlaylistSongs (#200)", () => {
   });
 });
 
+describe("NetEase playlist counts (#201)", () => {
+  const summaries = [
+    { id: 1, trackCount: 2, cloudTrackCount: 233 },
+    { id: 2, trackCount: 337, cloudTrackCount: 7 },
+    { id: 3, trackCount: 1360, cloudTrackCount: 3 },
+    { id: 4, trackCount: 162, trackIds: [] },
+    { id: 5, trackCount: 2, cloudTrackCount: 2, trackIds: [] },
+    { id: 6, trackCount: 1, cloudTrackCount: 1, trackIds: [{ id: 10 }, { id: 20 }] },
+  ];
+  const visibleCounts = [235, 344, 1360, 162, 0];
+
+  function fixture(cookie: string) {
+    const provider = new NeteaseProvider("http://x").withCookie(cookie);
+    const get = vi.fn(async (path: string, { params }: { params: Record<string, unknown> }) => {
+      expect(params.cookie).toBe(cookie);
+      switch (path) {
+        case "/login/status": return { data: { data: { profile: { userId: 1 } } } };
+        case "/user/playlist": return { data: { playlist: summaries } };
+        case "/personalized": return { data: { result: summaries } };
+        case "/cloudsearch": return { data: { result: { playlists: summaries } } };
+        case "/playlist/detail": {
+          const index = Number(params.id) - 1;
+          const count = cookie === "account=owner" ? visibleCounts[index] : summaries[index].trackCount;
+          return { data: { playlist: { ...summaries[index], trackIds: Array(count).fill({}) } } };
+        }
+        default: throw new Error("Unexpected endpoint: " + path);
+      }
+    });
+    (provider as any).api = { get };
+    return { provider, get };
+  }
+
+  it.each(["library", "recommendations", "search"])("counts visible cloud tracks in %s cards", async entry => {
+    const { provider, get } = fixture("account=owner");
+    let playlists;
+    if (entry === "library") playlists = await provider.getUserPlaylists();
+    else if (entry === "recommendations") playlists = await provider.getRecommendPlaylists();
+    else playlists = (await provider.search("music")).playlists;
+    expect(playlists.map(p => p.songCount)).toEqual([235, 344, 1360, 162, 0, 2]);
+    const lookups = get.mock.calls.filter(([path]) => path === "/playlist/detail");
+    expect(lookups.map(([, { params }]) => params.id)).toEqual(["1", "2", "3", "5"]);
+  });
+
+  it("respects the viewing account in playlist details and library cards", async () => {
+    const owner = fixture("account=owner").provider;
+    const guest = fixture("account=other").provider;
+    expect((await owner.getPlaylistDetail("1"))?.songCount).toBe(235);
+    expect((await guest.getPlaylistDetail("1"))?.songCount).toBe(2);
+    expect((await guest.getUserPlaylists())[0].songCount).toBe(2);
+  });
+
+  it("keeps the card's original count if its detail request fails", async () => {
+    const { provider } = fixture("account=owner");
+    vi.spyOn(provider, "getPlaylistDetail").mockRejectedValueOnce(new Error("Unavailable"));
+    const playlists = await provider.getUserPlaylists();
+    expect(playlists.map(p => p.songCount)).toEqual([2, 344, 1360, 162, 0, 2]);
+  });
+});
+
 describe("mapNeteaseArtists (artist search + detail)", () => {
   it("maps cloudsearch type=100 artist entries", () => {
     const out = mapNeteaseArtists([
