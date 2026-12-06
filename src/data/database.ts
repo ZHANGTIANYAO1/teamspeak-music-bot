@@ -320,6 +320,26 @@ function migrateSchema(db: Database.Database): void {
   if (!historyColNames.includes("requestedBy")) {
     db.exec("ALTER TABLE play_history ADD COLUMN requestedBy TEXT NOT NULL DEFAULT ''");
   }
+
+  // Older builds appended a row on every playback, so one track could occupy
+  // dozens of history entries. Collapse those duplicates once (keeping the
+  // newest row of each song), then let the unique index keep history at one
+  // row per song from here on.
+  const hasSongIndex = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_play_history_song'")
+    .get();
+  if (!hasSongIndex) {
+    db.exec(`
+      DELETE FROM play_history
+      WHERE id NOT IN (
+        SELECT MAX(id) FROM play_history GROUP BY botId, songId, platform
+      )
+    `);
+    db.exec(`
+      CREATE UNIQUE INDEX idx_play_history_song
+      ON play_history (botId, songId, platform)
+    `);
+  }
 }
 
 function initTables(db: Database.Database): void {
@@ -554,13 +574,34 @@ export function createDatabase(dbPath: string): BotDatabase {
   backfillMemberPermissions(db);
   ensureGuestUser(db);
 
+  // One row per song: replaying a track refreshes its metadata and play time
+  // instead of appending a duplicate entry. playedAt carries milliseconds so a
+  // replay always sorts ahead of tracks started earlier in the same second
+  // ("2026-12-06 23:45:02" style timestamps still compare correctly because
+  // the plain form is a prefix of the fractional one).
+  //
+  // Text columns only move forward when the incoming value is non-empty. A
+  // replay reached through an id lookup can carry a stub Song (qq.ts returns an
+  // empty name/artist when its detail endpoints fail), and an unconditional
+  // overwrite would blank out metadata the earlier play already captured.
+  // requestedBy follows the same rule: auto-advance replays carry no requester.
   const insertHistory = db.prepare(`
-    INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl, requestedBy)
-    VALUES (@botId, @songId, @songName, @artist, @album, @platform, @coverUrl, @requestedBy)
+    INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl, requestedBy, playedAt)
+    VALUES (@botId, @songId, @songName, @artist, @album, @platform, @coverUrl, @requestedBy, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+    ON CONFLICT(botId, songId, platform) DO UPDATE SET
+      songName = CASE WHEN excluded.songName <> '' THEN excluded.songName ELSE songName END,
+      artist = CASE WHEN excluded.artist <> '' THEN excluded.artist ELSE artist END,
+      album = CASE WHEN excluded.album <> '' THEN excluded.album ELSE album END,
+      coverUrl = CASE WHEN excluded.coverUrl <> '' THEN excluded.coverUrl ELSE coverUrl END,
+      requestedBy = CASE WHEN excluded.requestedBy <> '' THEN excluded.requestedBy ELSE requestedBy END,
+      playedAt = excluded.playedAt
   `);
 
+  // playedAt leads the ordering because a replayed song keeps its original row
+  // id - id order alone would leave it stuck at its first-play position. The id
+  // fallback keeps same-second inserts deterministic.
   const selectHistory = db.prepare(`
-    SELECT * FROM play_history WHERE botId = ? ORDER BY id DESC LIMIT ?
+    SELECT * FROM play_history WHERE botId = ? ORDER BY playedAt DESC, id DESC LIMIT ?
   `);
 
   // botId is part of every predicate so one bot can never delete another bot's rows.
@@ -832,7 +873,12 @@ export function createDatabase(dbPath: string): BotDatabase {
     db,
 
     addPlayHistory(record) {
-      insertHistory.run({ ...record, requestedBy: record.requestedBy ?? "" });
+      // A few providers hand back a track with no id when a metadata field is
+      // missing. Keying those on "" would fold every id-less track into one
+      // history row, so fall back to a title-derived key that stays stable
+      // across replays of the same track.
+      const songId = record.songId || `title:${record.songName}|${record.artist}`;
+      insertHistory.run({ ...record, songId, requestedBy: record.requestedBy ?? "" });
     },
 
     getPlayHistory(botId, limit) {
