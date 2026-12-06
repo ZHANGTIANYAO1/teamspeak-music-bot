@@ -102,6 +102,163 @@ describe("database", () => {
     expect(history[1].requestedBy).toBe("alice");
   });
 
+  it("keeps one history row per song when the same track replays", () => {
+    const entry: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "song1",
+      songName: "Loop Song",
+      artist: "Loop Artist",
+      album: "Loop Album",
+      platform: "netease",
+      coverUrl: "https://example.com/loop.jpg",
+      requestedBy: "alice",
+    };
+    botDb.addPlayHistory(entry);
+    const firstId = botDb.getPlayHistory("bot1", 10)[0].id;
+
+    // Ten plays of the same track must still leave exactly one row behind.
+    for (let i = 0; i < 9; i += 1) {
+      botDb.addPlayHistory({ ...entry, requestedBy: `user${i}` });
+    }
+
+    const history = botDb.getPlayHistory("bot1", 10);
+    expect(history).toHaveLength(1);
+    expect(history[0].id).toBe(firstId);
+    expect(history[0].requestedBy).toBe("user8");
+  });
+
+  it("keeps id-less tracks apart instead of merging them into one row", async () => {
+    // QQ and YouTube can both omit the id when a metadata field is missing.
+    const base: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "",
+      songName: "First",
+      artist: "Unknown",
+      album: "",
+      platform: "youtube",
+      coverUrl: "",
+    };
+
+    botDb.addPlayHistory(base);
+    // Distinct millisecond stamps keep the ordering assertion deterministic;
+    // real plays are minutes apart.
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory({ ...base, songName: "Second" });
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory(base);
+
+    const history = botDb.getPlayHistory("bot1", 10);
+    expect(history.map((r) => r.songName).sort()).toEqual(["First", "Second"]);
+    // The first track keeps the latest play time despite sharing the empty id.
+    expect(history[0].songName).toBe("First");
+  });
+
+  it("keeps the original requester when a replay has no requester", async () => {
+    const entry: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "auto",
+      songName: "Auto Song",
+      artist: "",
+      album: "",
+      platform: "netease",
+      coverUrl: "",
+      requestedBy: "alice",
+    };
+    botDb.addPlayHistory(entry);
+    await new Promise((r) => setTimeout(r, 15));
+    // Auto-advance replays carry no requester; it must not wipe alice.
+    botDb.addPlayHistory({ ...entry, requestedBy: undefined });
+    expect(botDb.getPlayHistory("bot1", 10)[0].requestedBy).toBe("alice");
+
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory({ ...entry, requestedBy: "bob" });
+    expect(botDb.getPlayHistory("bot1", 10)[0].requestedBy).toBe("bob");
+  });
+
+  it("does not blank out metadata when a replay carries a stub song", async () => {
+    // qq.ts returns an empty name/artist when its detail endpoints fail, so a
+    // play-by-id replay can arrive with no metadata at all.
+    const full: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "stub",
+      songName: "Real Title",
+      artist: "Real Artist",
+      album: "Real Album",
+      platform: "qq",
+      coverUrl: "https://example.com/cover.jpg",
+    };
+    botDb.addPlayHistory(full);
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory({ ...full, songName: "", artist: "", album: "", coverUrl: "" });
+
+    let row = botDb.getPlayHistory("bot1", 10)[0];
+    expect(row.songName).toBe("Real Title");
+    expect(row.artist).toBe("Real Artist");
+    expect(row.album).toBe("Real Album");
+    expect(row.coverUrl).toBe("https://example.com/cover.jpg");
+
+    // A later play with real metadata still refreshes the row.
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory({ ...full, songName: "Renamed Title" });
+    row = botDb.getPlayHistory("bot1", 10)[0];
+    expect(row.songName).toBe("Renamed Title");
+  });
+
+  it("moves a replayed song back to the top of the history", async () => {
+    const songA: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "a",
+      songName: "Song A",
+      artist: "",
+      album: "",
+      platform: "netease",
+      coverUrl: "",
+    };
+    const songB: PlayHistoryEntry = { ...songA, songId: "b", songName: "Song B" };
+
+    botDb.addPlayHistory(songA);
+    // Real plays are seconds apart; the gaps here keep the millisecond stamps
+    // distinct so the ordering assertion is deterministic.
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory(songB);
+    expect(botDb.getPlayHistory("bot1", 10)[0].songName).toBe("Song B");
+
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory(songA);
+
+    const history = botDb.getPlayHistory("bot1", 10);
+    expect(history).toHaveLength(2);
+    expect(history[0].songName).toBe("Song A");
+  });
+
+  it("collapses duplicated rows created by older builds", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tsbot-history-"));
+    const file = join(dir, "bot.db");
+    try {
+      // Seed a pre-fix database: same song inserted four times, no unique index.
+      const seeded = createDatabase(file);
+      seeded.db.exec("DROP INDEX IF EXISTS idx_play_history_song");
+      const insert = seeded.db.prepare(
+        "INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl) VALUES (?, ?, ?, '', '', ?, '')"
+      );
+      for (let i = 0; i < 4; i += 1) insert.run("bot1", "legacy", `Old ${i}`, "netease");
+      insert.run("bot1", "other", "Other", "netease");
+      seeded.close();
+
+      // Reopening runs the migration, which folds the duplicates away.
+      const reopened = createDatabase(file);
+      try {
+        const rows = reopened.getPlayHistory("bot1", 10);
+        expect(rows).toHaveLength(2);
+        expect(rows.find((r) => r.songId === "legacy")?.songName).toBe("Old 3");
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("saves and loads bot instances", () => {
     const instance: BotInstance = {
       id: "bot1",
