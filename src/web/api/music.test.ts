@@ -4,10 +4,11 @@ import cookieParser from "cookie-parser";
 import request from "supertest";
 import pino from "pino";
 import { AxiosError } from "axios";
-import { mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MusicProvider, SearchResult } from "../../music/provider.js";
+import { SubsonicProvider } from "../../music/subsonic.js";
 import { getDefaultConfig, loadConfig, type BotConfig } from "../../data/config.js";
 import { createDatabase, type BotDatabase } from "../../data/database.js";
 import { createUserStore } from "../../data/users.js";
@@ -190,6 +191,52 @@ describe("music router provider gating (enabledProviders) + jellyfin endpoints",
   });
 });
 
+it("exposes Subsonic search, artists, covers and recent albums only when enabled", async () => {
+  const config = getDefaultConfig();
+  const artist = { id: "artist/一", name: "Artist", platform: "subsonic", avatarUrl: "" };
+  const song = { id: "track-1", platform: "subsonic", coverUrl: "/api/music/subsonic/cover?id=track-1" };
+  const album = { id: "album/1", name: "Album", artist: "Artist", songCount: 1, platform: "subsonic", coverUrl: song.coverUrl };
+  const latestAlbums = "/api/music/subsonic/latest-albums";
+  const subsonic = Object.assign(fakeProvider("subsonic"), {
+    getCover: vi.fn().mockResolvedValue({ data: Buffer.from("cover"), contentType: "image/png" }),
+    getArtistDetail: vi.fn().mockResolvedValue(artist),
+    getArtistSongs: vi.fn().mockResolvedValue([song]),
+    getArtistAlbums: vi.fn().mockResolvedValue([]),
+    getLatestAlbums: vi.fn().mockResolvedValue([album]),
+  });
+  vi.mocked(subsonic.search).mockResolvedValue({ ...empty, songs: [song], artists: [artist] } as SearchResult);
+  const app = express();
+  app.use("/api/music", createMusicRouter(
+    fakeProvider("netease"), fakeProvider("qq"), fakeProvider("bilibili"), pino({ level: "silent" }),
+    undefined, config, undefined, undefined, undefined, undefined, undefined, subsonic,
+  ));
+
+  const disabled = await request(app).get("/api/music/providers").expect(200);
+  expect(disabled.body.enabled).not.toContain("subsonic");
+  await request(app).get("/api/music/search?q=hello&platform=subsonic").expect(400);
+  const artistUrl = `/api/music/artist/${encodeURIComponent(artist.id)}?platform=subsonic`;
+  await request(app).get(artistUrl).expect(400);
+  await request(app).get(song.coverUrl).expect(400);
+  await request(app).get(latestAlbums).expect(400);
+  await request(app).get("/api/music/search/all?q=hello").expect(200);
+  expect(subsonic.search).not.toHaveBeenCalled();
+  expect(subsonic.getArtistDetail).not.toHaveBeenCalled();
+  expect(subsonic.getCover).not.toHaveBeenCalled();
+  expect(subsonic.getLatestAlbums).not.toHaveBeenCalled();
+
+  config.enabledProviders = ["subsonic"];
+  await request(app).get("/api/music/providers").expect(200, { enabled: ["subsonic", "local"], default: "subsonic" });
+  await request(app).get("/api/music/search/all?q=hello").expect(200, { songs: [song], albums: [], playlists: [], artists: [artist] });
+  await request(app).get(artistUrl).expect(200, { artist, songs: [song], albums: [] });
+  expect(subsonic.getArtistDetail).toHaveBeenCalledWith(artist.id);
+  await request(app).get(song.coverUrl).expect("Content-Type", /image\/png/).expect(200);
+  expect(subsonic.getCover).toHaveBeenCalledWith("track-1");
+  await request(app).get(`${latestAlbums}?limit=5`).expect(200, { albums: [album] });
+  expect(subsonic.getLatestAlbums).toHaveBeenLastCalledWith(5);
+  await request(app).get(`${latestAlbums}?limit=-5`).expect(200, { albums: [album] });
+  expect(subsonic.getLatestAlbums).toHaveBeenLastCalledWith(undefined);
+});
+
 describe("music router POST /quality — persistence (#125)", () => {
   let tmpDir: string;
   let configPath: string;
@@ -198,6 +245,7 @@ describe("music router POST /quality — persistence (#125)", () => {
   let app: express.Express;
   let cookie: string;
   let providers: Record<string, MusicProvider>;
+  let subsonic: SubsonicProvider;
 
   /** A provider whose in-memory quality is settable and readable, like the real
    *  ones. */
@@ -235,6 +283,7 @@ describe("music router POST /quality — persistence (#125)", () => {
     tmpDir = mkdtempSync(join(tmpdir(), "musicquality-"));
     configPath = join(tmpDir, "config.json");
     config = getDefaultConfig();
+    subsonic = new SubsonicProvider(config.subsonic);
 
     providers = {
       netease: qualityProvider("netease", "exhigh"),
@@ -253,6 +302,7 @@ describe("music router POST /quality — persistence (#125)", () => {
       createMusicRouter(
         providers.netease, providers.qq, providers.bilibili, pino({ level: "silent" }),
         undefined, config, providers.kugou, undefined, providers.jellyfin, configPath,
+        undefined, subsonic,
       ),
     );
   });
@@ -277,6 +327,29 @@ describe("music router POST /quality — persistence (#125)", () => {
     expect(loadConfig(configPath).audioQuality.netease).toBe("lossless");
   });
 
+  it("rejects an invalid Subsonic quality without applying or persisting it", async () => {
+    config.enabledProviders.push("subsonic");
+    const previous = { ...config.audioQuality };
+    await request(app)
+      .post("/api/music/quality")
+      .set("Cookie", cookie)
+      .send({ platform: "subsonic", quality: "128" })
+      .expect(400, { error: "无效的 Subsonic 音质选项" });
+    for (const provider of Object.values(providers)) expect(provider.setQuality).not.toHaveBeenCalled();
+    expect(config.audioQuality).toEqual(previous);
+    expect(existsSync(configPath)).toBe(false);
+  });
+
+  it("sets, persists and reads the Subsonic-specific quality", async () => {
+    await request(app).post("/api/music/quality").set("Cookie", cookie)
+      .send({ platform: "subsonic", quality: "higher" }).expect(200, { success: true, quality: "higher" });
+    expect(subsonic.getQuality()).toBe("higher");
+    expect(loadConfig(configPath).audioQuality.subsonic).toBe("higher");
+    const response = await request(app).get("/api/music/quality").set("Cookie", cookie).expect(200);
+    expect(response.body.subsonic).toBe("higher");
+    for (const provider of Object.values(providers)) expect(provider.setQuality).not.toHaveBeenCalled();
+  });
+
   it("snapshots each provider's post-apply quality on a broadcast change", async () => {
     const res = await request(app)
       .post("/api/music/quality")
@@ -294,6 +367,7 @@ describe("music router POST /quality — persistence (#125)", () => {
       bilibili: "320",
       kugou: "320",
       jellyfin: "320",
+      subsonic: "direct",
     });
   });
 
@@ -306,6 +380,8 @@ describe("music router POST /quality — persistence (#125)", () => {
     // jellyfin rejects the NetEase-style value → stays at its default tier.
     expect(config.audioQuality.jellyfin).toBe("direct");
     expect(config.audioQuality.netease).toBe("lossless");
+    expect(config.audioQuality.subsonic).toBe("lossless");
+    expect(subsonic.getQuality()).toBe("lossless");
   });
 });
 

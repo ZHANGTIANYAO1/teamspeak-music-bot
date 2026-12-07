@@ -63,14 +63,14 @@
       </div>
     </section>
 
-    <!-- Jellyfin: 最近添加 -->
-    <section class="section" v-if="store.jellyfinLatestAlbums.length > 0">
-      <h2 class="section-title">最近添加</h2>
+    <!-- 音乐库最近添加 -->
+    <section v-for="section in latestAlbumSections" :key="section.platform" class="section">
+      <h2 class="section-title">{{ section.title }}</h2>
       <div class="playlist-grid">
         <RouterLink
-          v-for="al in store.jellyfinLatestAlbums"
+          v-for="al in section.albums"
           :key="al.id"
-          :to="`/album/${al.id}?platform=jellyfin`"
+          :to="{ name: 'album', params: { id: al.id }, query: { platform: section.platform } }"
           class="playlist-card hover-scale"
         >
           <CoverArt :url="al.coverUrl" :size="160" :radius="10" :show-shadow="true" />
@@ -183,7 +183,7 @@
         <RouterLink
           v-for="fav in store.favoritedPlaylists"
           :key="fav.id"
-          :to="`/playlist/${fav.playlistId}?platform=${fav.platform}`"
+          :to="`/playlist/${encodeURIComponent(fav.playlistId)}?platform=${fav.platform}`"
           class="playlist-card hover-scale"
         >
           <CoverArt :url="fav.coverUrl" :size="160" :radius="10" :show-shadow="true" />
@@ -204,7 +204,7 @@
         <RouterLink
           v-for="pl in visibleUserPlaylists"
           :key="pl.id"
-          :to="`/playlist/${pl.id}?platform=${pl.platform}`"
+          :to="`/playlist/${encodeURIComponent(pl.id)}?platform=${pl.platform}`"
           class="playlist-card hover-scale"
         >
           <CoverArt :url="pl.coverUrl" :size="160" :radius="10" :show-shadow="true" />
@@ -259,6 +259,10 @@ const userPlaylistsExpanded = ref(false);
 
 // Server-side source gate (enabledProviders).
 const enabled = (p: string) => store.enabledProviders.includes(p);
+const latestAlbumSections = computed(() => [
+  { platform: 'jellyfin', title: '最近添加', albums: store.jellyfinLatestAlbums },
+  { platform: 'subsonic', title: 'Subsonic 最近添加', albums: store.subsonicLatestAlbums },
+].filter(({ platform, albums }) => enabled(platform) && albums.length > 0));
 const fmCardCount = computed(() =>
   ['jellyfin', 'netease'].filter(enabled).length +
   (enabled('qq') && store.authStatus.qq ? 1 : 0) +
@@ -268,7 +272,7 @@ const fmCardCount = computed(() =>
 // Available sources per section. Jellyfin has no daily/recommend concept —
 // it gets its own home sections instead — so those two tab bars only ever
 // carry the legacy sources (which is also what their store maps are keyed by).
-type LegacySource = Exclude<Source, 'jellyfin'>;
+type LegacySource = keyof typeof store.dailySongs;
 
 // Recommend playlists work anonymously on netease (when enabled);
 // QQ requires login. This intentionally differs from dailyAvailable/userAvailable.
@@ -280,7 +284,7 @@ const recommendAvailable = computed<LegacySource[]>(() => {
   return s;
 });
 const dailyAvailable = computed<LegacySource[]>(() =>
-  store.availableSources.filter((s): s is LegacySource => s !== 'jellyfin'),
+  store.availableSources.filter((s): s is LegacySource => s in store.dailySongs),
 );
 const userAvailable = computed<Source[]>(() => store.availableSources);
 

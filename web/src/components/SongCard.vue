@@ -7,8 +7,8 @@
         <span class="song-name">{{ song.name }}</span>
         <span
           class="platform-badge"
-          :class="song.platform === 'bilibili' ? 'badge-bilibili' : song.platform === 'qq' ? 'badge-qq' : song.platform === 'youtube' ? 'badge-youtube' : song.platform === 'local' ? 'badge-local' : song.platform === 'kugou' ? 'badge-kugou' : song.platform === 'spotify' ? 'badge-spotify' : song.platform === 'jellyfin' ? 'badge-jellyfin' : 'badge-netease'"
-        >{{ song.platform === 'bilibili' ? 'B站' : song.platform === 'qq' ? 'QQ' : song.platform === 'youtube' ? 'YouTube' : song.platform === 'local' ? '本地' : song.platform === 'kugou' ? '酷狗' : song.platform === 'spotify' ? 'Spotify' : song.platform === 'jellyfin' ? 'Jellyfin' : '网易云' }}</span>
+          :class="`badge-${song.platform}`"
+        >{{ platformNames[song.platform] || '网易云' }}</span>
         <span
           v-if="song.requestedBy"
           class="requester-badge"
@@ -39,6 +39,11 @@ import { Icon } from '@iconify/vue';
 import CoverArt from './CoverArt.vue';
 import { Song } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
+
+const platformNames: Record<Song['platform'], string> = {
+  netease: '网易云', qq: 'QQ', bilibili: 'B站', youtube: 'YouTube', local: '本地',
+  kugou: '酷狗', spotify: 'Spotify', jellyfin: 'Jellyfin', subsonic: 'Subsonic',
+};
 
 defineProps<{
   song: Song;
@@ -207,6 +212,11 @@ function formatDuration(seconds: number): string {
 .badge-jellyfin {
   background: var(--brand-jellyfin-12);
   color: var(--brand-jellyfin);
+}
+
+.badge-subsonic {
+  background: var(--brand-subsonic-12);
+  color: var(--brand-subsonic);
 }
 
 .song-artist {

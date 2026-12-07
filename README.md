@@ -36,6 +36,7 @@
 - **专属链接（单机器人锁定）** — 通过 `/bot/<id>` 专属链接打开 WebUI 时锁定到单个机器人，刷新后保持，适合把某台机器人的控制页分享给特定用户
 - **频道无人时自动暂停** — 机器人所在频道没有其他人时自动暂停播放，有人加入后自动恢复（**默认关闭**，可在设置中开启）
 - **Jellyfin 音源（可选）** — 连接自建 [Jellyfin](https://jellyfin.org/) 服务器作为额外音源：搜索（歌曲 / 专辑 / 歌单）、懒解析直传播放、同步歌词、收藏 Instant Mix 电台（`!fm -j`）、首页「最近添加 / 播放最多 / 收藏 / 流派」，并把播放进度回报给 Jellyfin（PlayCount / 播放状态）。**默认关闭**，在 设置 → Jellyfin 音乐库 一键开启。详见 [可选：Jellyfin 音源](#可选jellyfin-音源)
+- **Subsonic 音源（可选）** — 通过标准 OpenSubsonic 接口接入 Navidrome 等自建音乐库，支持搜索、串流、专辑、歌单和歌词。默认关闭。 [配置说明](#可选subsonic-音源)
 - **多平台音源（enabledProviders 门控）** — 网易云音乐 / QQ 音乐 / 酷狗音乐 / 哔哩哔哩 / YouTube（yt-dlp，需安装）**默认启用**，可在 `config.json` 的 `enabledProviders` 中逐个停用；Jellyfin 为可选音源（见上），**Spotify（实验性）** 由独立开关控制（需 Premium + 自建开发者应用，默认关闭，详见 [Spotify 音源（实验性）](#spotify-音源实验性)）。统一搜索（歌曲 / 歌单 / 专辑均支持翻页「加载更多」），结果标注来源，禁用音源不出现在搜索栏
 - **真实客户端协议 (TS3/TS6 双协议)** — 机器人在 TeamSpeak 中可见（非 ServerQuery 隐身模式），自动检测并适配 TS3 和 TS6 服务器，支持 TS6 HTTP Query API
 - **YesPlayMusic 风格 WebUI** — 精美界面，支持深色/浅色主题切换
@@ -410,6 +411,7 @@ QQ 音源启用时，`QQ_MUSIC_MANAGED_SESSION` 默认为 `1`。在 **设置 →
 | `!play <歌名>` | 搜索并播放（取最热门的匹配项；默认音源为网易云） |
 | `!play -n <歌名>` | 显式从网易云音乐搜索（默认音源即网易云，通常可省略） |
 | `!play -j <歌名>` | 从 Jellyfin 搜索（需先启用 Jellyfin 音源） |
+| `!play -u <歌名>` | 从 Subsonic 搜索并播放（需先启用 Subsonic 音源） |
 | `!play -q <歌名>` | 从 QQ 音乐搜索 |
 | `!play -k <歌名>` | 从酷狗音乐搜索 |
 | `!play -b <关键词>` | 从哔哩哔哩搜索视频并播放音频 |
@@ -742,6 +744,17 @@ pip install -U yt-dlp
 - 音质由源视频决定，不受音质设置影响
 - 受 YouTube 风控/地域限制，部分视频可能无法播放
 - `yt-dlp` 更新较频繁，如果播放失败，先尝试升级 `yt-dlp` 到最新版本
+
+## 可选：Subsonic 音源
+
+1. 使用具备「机器人管理」权限的账户，在 WebUI 的 **设置 → 音乐平台** 打开 **Subsonic 音乐库**。
+2. 填写机器人能访问的地址，例如 `https://music.example.com`。支持反向代理的路径前缀，也可在地址末尾保留 `/rest`。
+3. 填写该服务的用户名和密码，点击「测试连接」。测试通过后勾选启用并保存，即时生效。
+4. 在搜索结果和「我的歌单」中选择对应音源。也可在 **设置 → 播放与音质 → 默认音源** 选择它。
+
+也可以在 `data/config.json` 的 `subsonic` 中填写 `serverUrl`、`username` 和 `password`，把 `subsonic` 加入 `enabledProviders` 后重启。所有机器人共用同一连接。
+
+TeamSpeak 的 `!search`、`!play`、`!playlist` 和 `!album` 支持用 `-u` 选择 Subsonic。已知曲目、歌单或专辑 ID 时，可以用 `id:<ID>` 指定。使用反向代理时需保留 HTTP Range 请求，以支持串流定位与续播。 [OpenSubsonic API](https://opensubsonic.netlify.app/)
 
 ## Spotify 音源（实验性）
 

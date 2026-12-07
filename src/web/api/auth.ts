@@ -8,6 +8,8 @@ import { YouTubeProvider } from "../../music/youtube.js";
 import type { CookieStore } from "../../music/auth.js";
 import type { Logger } from "../../logger.js";
 import type { BotConfig, JellyfinConfig } from "../../data/config.js";
+import { isProviderEnabled, mergeSubsonicConfig } from "../../data/config.js";
+import type { SubsonicProvider } from "../../music/subsonic.js";
 import type { BotDatabase } from "../../data/database.js";
 import { requirePermission } from "../middleware/requirePermission.js";
 import { requireNotGuest } from "../middleware/requireNotGuest.js";
@@ -26,6 +28,7 @@ export function createAuthRouter(
   // Per-user music accounts (#164 follow-up). Omitted by unit-test routers →
   // every caller keeps seeing the bot's shared login status.
   database?: BotDatabase,
+  subsonicProvider?: Pick<SubsonicProvider, "getAuthStatus" | "testConnection">,
 ): Router {
   const router = Router();
   const qqSession = qqProvider.managedSession;
@@ -45,6 +48,13 @@ export function createAuthRouter(
   router.get("/status", requireNotGuest, async (req, res) => {
     try {
       const platform = req.query.platform as string;
+      if (platform === "subsonic") {
+        const status = subsonicProvider && (!config || isProviderEnabled(config, platform))
+          ? await subsonicProvider.getAuthStatus()
+          : { loggedIn: false };
+        res.json({ platform, ...status });
+        return;
+      }
       const provider = getProvider(platform);
       // Per-user accounts (#164 follow-up). Two different questions, two
       // different answers:
@@ -102,6 +112,10 @@ export function createAuthRouter(
   router.post("/qrcode", requirePermission("platform.auth"), async (req, res) => {
     try {
       const { platform } = req.body;
+      if (platform === "subsonic") {
+        res.status(400).json({ error: "请在设置中配置 Subsonic 连接" });
+        return;
+      }
       const provider = getProvider(platform);
       const qr = await provider.getQrCode();
       logger.info({ platform }, "QR code generated");
@@ -119,6 +133,10 @@ export function createAuthRouter(
   }, async (req, res) => {
     try {
       const { key, platform } = req.query;
+      if (platform === "subsonic") {
+        res.json({ status: "expired" });
+        return;
+      }
       if (!key) {
         res.status(400).json({ error: "key is required" });
         return;
@@ -198,6 +216,15 @@ export function createAuthRouter(
     }
   });
 
+  router.post("/subsonic/test", requirePermission("bot.manage"), async (req, res) => {
+    if (!subsonicProvider || !config) {
+      res.status(501).json({ error: "Subsonic 音源未配置" });
+      return;
+    }
+    const candidate = mergeSubsonicConfig(config.subsonic, req.body ?? {});
+    res.json(await subsonicProvider.testConnection(candidate));
+  });
+
   router.post("/sms/send", requirePermission("platform.auth"), async (req, res) => {
     try {
       const { phone } = req.body;
@@ -256,10 +283,12 @@ export function createAuthRouter(
     }
     // Jellyfin auth is server-configured (Settings → connection card), not
     // cookie-based; falling through would clobber the NetEase cookie entry.
-    if (platform === "jellyfin") {
+    if (platform === "jellyfin" || platform === "subsonic") {
       res
         .status(400)
-        .json({ error: "Jellyfin 通过 Settings 配置连接，不支持手动 Cookie" });
+        .json({ error: platform === "jellyfin"
+          ? "Jellyfin 通过 Settings 配置连接，不支持手动 Cookie"
+          : "请在设置中配置 Subsonic 连接" });
       return;
     }
     const provider = getProvider(platform);
