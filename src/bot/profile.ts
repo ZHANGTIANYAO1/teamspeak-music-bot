@@ -72,6 +72,7 @@ export class BotProfileManager {
     logger: Logger,
     config: ProfileConfig,
     defaultNickname: string,
+    private readonly resolveCover?: (coverUrl: string) => Promise<Buffer | null> | undefined,
   ) {
     this.tsClient = tsClient;
     this.logger = logger.child({ component: "profile" });
@@ -219,7 +220,7 @@ export class BotProfileManager {
       }
       // Request a thumbnail from the CDN to stay within TS3's avatar size limit.
       const thumbUrl = this.thumbnailUrl(coverUrl);
-      const imageBuffer = await this.downloadImage(thumbUrl);
+      const imageBuffer = await (this.resolveCover?.(coverUrl) ?? this.downloadImage(thumbUrl));
 
       // Check generation after the slow download — bail if superseded.
       if (this.generation !== gen) return;

@@ -6,6 +6,7 @@ import {
   type BotInstanceOptions,
 } from "./instance.js";
 import type { MusicProvider } from "../music/provider.js";
+import type { SubsonicProvider } from "../music/subsonic.js";
 import { YouTubeProvider } from "../music/youtube.js";
 import type { BotDatabase } from "../data/database.js";
 import { saveConfig, type BotConfig } from "../data/config.js";
@@ -106,7 +107,8 @@ export class BotManager extends EventEmitter {
     spotifyProvider?: MusicProvider,
     spotifyDataDir?: string,
     spotifyOAuth?: SpotifyOAuth,
-    jellyfinProvider?: MusicProvider
+    jellyfinProvider?: MusicProvider,
+    private readonly subsonicProvider?: SubsonicProvider,
   ) {
     super();
     this.neteaseProvider = neteaseProvider;
@@ -159,6 +161,7 @@ export class BotManager extends EventEmitter {
       kugouProvider: this.kugouProvider,
       spotifyProvider: this.spotifyProvider,
       jellyfinProvider: this.jellyfinProvider,
+      subsonicProvider: this.subsonicProvider,
       database: this.database,
       config: this.config,
       logger: this.logger,
@@ -304,6 +307,7 @@ export class BotManager extends EventEmitter {
         kugouProvider: this.kugouProvider,
         spotifyProvider: this.spotifyProvider,
         jellyfinProvider: this.jellyfinProvider,
+        subsonicProvider: this.subsonicProvider,
         database: this.database,
         config: this.config,
         logger: this.logger,
@@ -363,6 +367,7 @@ export class BotManager extends EventEmitter {
         kugouProvider: this.kugouProvider,
         spotifyProvider: this.spotifyProvider,
         jellyfinProvider: this.jellyfinProvider,
+        subsonicProvider: this.subsonicProvider,
         database: this.database,
         config: this.config,
         logger: this.logger,

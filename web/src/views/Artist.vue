@@ -29,7 +29,7 @@
             {{ artist.aliases.join(' / ') }}
           </div>
           <div class="artist-stats">
-            <span v-if="hotSongs.length">热门歌曲 {{ hotSongs.length }} 首</span>
+            <span v-if="hotSongs.length">{{ songSectionLabel }} {{ hotSongs.length }} 首</span>
             <span v-if="albums.length">专辑 {{ albums.length }} 张</span>
             <span v-if="artist.songCount">共 {{ artist.songCount }} 首歌</span>
           </div>
@@ -39,7 +39,7 @@
               v-if="canPlayAll"
               class="play-all-btn"
               :disabled="!artist"
-              title="播放该歌手的全部歌曲"
+              :title="`播放该歌手的${isSubsonic ? '歌曲' : '全部歌曲'}`"
               @click="playAll"
             >
               <Icon icon="mdi:play" />
@@ -49,7 +49,7 @@
               v-if="canShuffle"
               class="shuffle-btn"
               :disabled="!artist"
-              title="随机播放该歌手的全部歌曲"
+              :title="`随机播放该歌手的${isSubsonic ? '歌曲' : '全部歌曲'}`"
               @click="shuffleAll"
             >
               <Icon icon="mdi:shuffle" />
@@ -60,7 +60,7 @@
       </div>
 
       <section v-if="hotSongs.length" class="artist-section">
-        <h2 class="section-title">热门歌曲</h2>
+        <h2 class="section-title">{{ songSectionLabel }}</h2>
         <div class="song-list">
           <SongCard
             v-for="(song, i) in visibleSongs"
@@ -84,7 +84,7 @@
           <router-link
             v-for="al in albums"
             :key="al.id"
-            :to="`/album/${al.id}?platform=${al.platform}`"
+            :to="`/album/${encodeURIComponent(al.id)}?platform=${al.platform}`"
             class="album-card hover-scale"
           >
             <CoverArt :url="al.coverUrl" :size="150" :radius="10" :show-shadow="true" />
@@ -151,7 +151,9 @@ const expanded = ref(false);
 let artistRequest = 0;
 
 const platform = computed(() => (route.query.platform as string) || 'netease');
-const platformLabel = computed(() => (platform.value === 'qq' ? 'QQ 音乐' : '网易云音乐'));
+const isSubsonic = computed(() => platform.value === 'subsonic');
+const platformLabel = computed(() => isSubsonic.value ? 'Subsonic' : platform.value === 'qq' ? 'QQ 音乐' : '网易云音乐');
+const songSectionLabel = computed(() => isSubsonic.value ? '歌曲' : '热门歌曲');
 
 const visibleCount = computed(() =>
   expanded.value ? hotSongs.value.length : Math.min(HOT_SONG_PREVIEW, hotSongs.value.length),
@@ -163,7 +165,6 @@ function artistId(): string {
 }
 
 async function playAll() {
-  // The server queues the singer's whole catalogue, not just the hot 50.
   await store.playArtist(artistId(), platform.value);
 }
 
@@ -189,7 +190,7 @@ async function loadArtist() {
   albums.value = [];
   expanded.value = false;
   try {
-    const res = await axios.get(`/api/music/artist/${artistId()}`, {
+    const res = await axios.get(`/api/music/artist/${encodeURIComponent(artistId())}`, {
       params: { platform: platform.value },
     });
     if (request !== artistRequest) return;

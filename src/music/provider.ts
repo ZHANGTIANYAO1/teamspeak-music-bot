@@ -1,5 +1,4 @@
-/** All music source platforms. Jellyfin ItemIds are GUID strings — never
- *  assume numeric ids when handling a generic Platform. */
+/** Music source platforms. Track and collection IDs are opaque strings. */
 export type Platform =
   | "netease"
   | "qq"
@@ -8,7 +7,13 @@ export type Platform =
   | "local"
   | "kugou"
   | "spotify"
-  | "jellyfin";
+  | "jellyfin"
+  | "subsonic";
+
+export interface PlaybackHttpHeaders {
+  userAgent: string;
+  accept: string;
+}
 
 export interface Song {
   id: string;
@@ -30,6 +35,9 @@ export interface SongWithUrl extends Song {
 /** getSongUrl 解析结果。trialDuration 缺省 = 完整可播放（VIP 账号 / 免费曲）。 */
 export interface SongUrlResult {
   url: string;
+  httpHeaders?: PlaybackHttpHeaders;
+  /** Quality used to build this URL, including the provider's resolved default. */
+  quality?: string;
   /** 试听片段时长（秒）。VIP/免费曲为 undefined → 调用方回退完整 duration。 */
   trialDuration?: number;
 }
@@ -160,8 +168,8 @@ export interface Album {
   platform: Platform;
 }
 
-/** An artist / singer entity. Only sources with a real artist concept expose
- *  these (NetEase, QQ); the others simply never return `SearchResult.artists`
+/** An artist / singer entity. Sources with an artist catalogue expose
+ *  these (NetEase, QQ, Subsonic); the others leave `SearchResult.artists` absent
  *  and leave the optional provider methods unimplemented. */
 export interface Artist {
   id: string;
@@ -192,13 +200,14 @@ export interface LyricLine {
   time: number; // seconds
   text: string;
   translation?: string;
+  synced?: boolean; // When false, time is 0 and clients render the lyrics without highlighting.
 }
 
 export interface SearchResult {
   songs: Song[];
   playlists: Playlist[];
   albums: Album[];
-  /** Present only for sources with an artist entity (NetEase, QQ). */
+  /** Present only for sources with an artist entity. */
   artists?: Artist[];
 }
 

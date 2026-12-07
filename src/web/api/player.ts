@@ -1,9 +1,10 @@
-import { Router, type Request } from "express";
+import { Router, type Request, type Response } from "express";
 import type { BotInstance } from "../../bot/instance.js";
 import { blocksProviderForAdvance } from "../../bot/url-retry.js";
 import type { QueuedSong } from "../../audio/queue.js";
 import type { BotManager } from "../../bot/manager.js";
 import type { BotDatabase } from "../../data/database.js";
+import type { BotConfig } from "../../data/config.js";
 import type { MusicProvider, Song, ArtistSongPage, PlayFailure } from "../../music/provider.js";
 import { musicRequestError } from "../../music/request-error.js";
 import type { Logger } from "../../logger.js";
@@ -67,12 +68,12 @@ export function createPlayerRouter(
   bilibiliProvider?: MusicProvider,
   // Per-user music accounts (#164 follow-up). Omitted by unit-test routers →
   // the feature reads as off and every request uses the shared login.
-  config?: { perUserMusicAccounts?: boolean },
+  config?: Partial<Pick<BotConfig, "perUserMusicAccounts" | "enabledProviders">>,
 ): Router {
   const router = Router();
 
   /** Platform names the bot resolves as-is; anything else means NetEase. */
-  const PASSTHROUGH = new Set(["bilibili", "qq", "youtube", "local", "kugou", "jellyfin"]);
+  const PASSTHROUGH = new Set(["bilibili", "qq", "youtube", "local", "kugou", "jellyfin", "subsonic"]);
   const sharedProviderFor = (bot: any, platform: unknown): MusicProvider =>
     bot.getProviderFor(PASSTHROUGH.has(platform as string) ? platform : "netease");
 
@@ -166,20 +167,23 @@ export function createPlayerRouter(
     if (platform === "youtube") return "-y";
     if (platform === "kugou") return "-k";
     if (platform === "jellyfin") return "-j";
+    if (platform === "subsonic") return "-u";
     // The flag-less default is now the configured default platform (jellyfin
     // unless disabled), so netease needs an explicit flag.
     if (platform === "netease") return "-n";
     return "";
   };
 
-  function isLocalAudioDisabled(bot: any, platform: unknown): boolean {
-    return platform === "local" &&
-      typeof bot.isLocalAudioEnabled === "function" &&
-      !bot.isLocalAudioEnabled();
-  }
-
-  function rejectDisabledLocalAudio(res: any): void {
-    res.status(403).json({ error: "本地音频播放已关闭" });
+  function rejectDisabledSource(res: Response, bot: BotInstance, platform: unknown): boolean {
+    if (platform === "local" && typeof bot.isLocalAudioEnabled === "function" && !bot.isLocalAudioEnabled()) {
+      res.status(403).json({ error: "本地音频播放已关闭" });
+      return true;
+    }
+    if (platform === "subsonic" && config?.enabledProviders && !config.enabledProviders.includes(platform)) {
+      res.status(403).json({ error: "Subsonic 音源未启用" });
+      return true;
+    }
+    return false;
   }
 
   function requesterName(req: any): string {
@@ -252,10 +256,7 @@ export function createPlayerRouter(
     try {
       const bot = (req as any).bot;
       const { platform } = req.body;
-      if (isLocalAudioDisabled(bot, platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, platform)) return;
       // Resolve FM recommendations with the caller's account. The bot resolves
       // each queued track's playback URL using the shared account.
       const scope = { user: req.user };
@@ -408,7 +409,7 @@ export function createPlayerRouter(
       const bot = (req as any).bot;
       const { playlistId, platform } = req.body;
       const cmd = parseCommand(
-        `!playlist ${platformFlag(platform)} ${playlistId}`.trim(),
+        `!playlist ${platformFlag(platform)} ${platform === "subsonic" ? `id:${playlistId}` : playlistId}`.trim(),
         "!"
       )!;
       const response = await bot.executeCommand(cmd, undefined, requesterName(req));
@@ -424,10 +425,7 @@ export function createPlayerRouter(
     try {
       const bot = (req as any).bot;
       const { playlistId, platform } = req.body;
-      if (isLocalAudioDisabled(bot, platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, platform)) return;
       // Use the bot's own provider lookup — it already knows about youtube,
       // which the router's constructor params did not.
       const provider = scopedProvider(req, bot, platform);
@@ -458,10 +456,7 @@ export function createPlayerRouter(
     try {
       const bot = (req as any).bot;
       const { albumId, platform } = req.body;
-      if (isLocalAudioDisabled(bot, platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, platform)) return;
       const provider = scopedProvider(req, bot, platform);
 
       const songs = await provider.getAlbumSongs(albumId);
@@ -497,10 +492,7 @@ export function createPlayerRouter(
         res.status(400).json({ error: "artistId is required" });
         return;
       }
-      if (isLocalAudioDisabled(bot, platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, platform)) return;
       const provider = scopedProvider(req, bot, platform);
       if (typeof provider.getArtistSongs !== "function") {
         res.status(501).json({ error: "Not supported by this provider" });
@@ -546,10 +538,7 @@ export function createPlayerRouter(
         res.status(400).json({ error: "song object with id and platform is required" });
         return;
       }
-      if (isLocalAudioDisabled(bot, song.platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, song.platform)) return;
       // The cleanupQueuedLocalSongs sweep now lives inside playSingleSong's
       // clear branch — do NOT also call it here, or it would delete retained
       // local uploads in keep-queue mode.
@@ -580,10 +569,7 @@ export function createPlayerRouter(
         res.status(400).json({ error: "song object with id and platform is required" });
         return;
       }
-      if (isLocalAudioDisabled(bot, song.platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, song.platform)) return;
       // Serialize the queue mutation + playback so concurrent requests can't
       // interleave (audible track must match queue.currentIndex).
       const body = await bot.runExclusive(async () => {
@@ -629,10 +615,7 @@ export function createPlayerRouter(
         res.status(400).json({ error: "song object with id and platform is required" });
         return;
       }
-      if (isLocalAudioDisabled(bot, song.platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, song.platform)) return;
       // Serialize the insert-after-current + promote + playback so concurrent
       // requests can't interleave (audible track must match queue.currentIndex).
       const body = await bot.runExclusive(async () => {
@@ -663,10 +646,7 @@ export function createPlayerRouter(
         res.status(400).json({ error: "song object with id and platform is required" });
         return;
       }
-      if (isLocalAudioDisabled(bot, song.platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, song.platform)) return;
       // Serialize the queue mutation + (possible) playback so concurrent
       // requests can't interleave (audible track must match queue.currentIndex).
       const body = await bot.runExclusive(async () => {
@@ -700,10 +680,7 @@ export function createPlayerRouter(
     try {
       const bot = (req as any).bot;
       const { songId, platform } = req.body;
-      if (isLocalAudioDisabled(bot, platform)) {
-        rejectDisabledLocalAudio(res);
-        return;
-      }
+      if (rejectDisabledSource(res, bot, platform)) return;
       const provider = scopedProvider(req, bot, platform);
 
       const song = await provider.getSongDetail(songId);

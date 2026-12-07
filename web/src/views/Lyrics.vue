@@ -15,9 +15,10 @@
         </div>
       </div>
 
-      <div class="lyrics-right">
+      <div class="lyrics-right" :class="{ 'lyrics-untimed': unsynced }">
         <div v-if="loading" class="lyrics-loading">加载歌词中...</div>
         <div v-else-if="lines.length === 0" class="lyrics-empty">暂无歌词</div>
+        <div v-else-if="unsynced" class="lyrics-plain">{{ plainLyrics }}</div>
         <div v-else class="lyrics-scroll" ref="scrollContainer">
           <div class="lyrics-inner" :style="{ transform: `translateY(${scrollOffset}px)`, transition: 'transform 0.6s cubic-bezier(0.25, 0.1, 0.25, 1)' }">
             <div class="lyrics-spacer" />
@@ -68,9 +69,12 @@ interface LyricLine {
   time: number;
   text: string;
   translation?: string;
+  synced?: boolean;
 }
 
 const lines = ref<LyricLine[]>([]);
+const unsynced = computed(() => lines.value[0]?.synced === false);
+const plainLyrics = computed(() => lines.value.map((line) => line.text).join('\n'));
 const activeLine = ref(-1);
 const loading = ref(false);
 const scrollContainer = ref<HTMLElement | null>(null);
@@ -94,9 +98,10 @@ async function fetchLyrics() {
   loading.value = true;
   lines.value = [];
   activeLine.value = -1;
+  scrollOffset.value = 0;
 
   try {
-    const res = await axios.get(`/api/music/lyrics/${currentSong.value.id}`, {
+    const res = await axios.get(`/api/music/lyrics/${encodeURIComponent(currentSong.value.id)}`, {
       params: { platform: currentSong.value.platform },
     });
     lines.value = res.data.lyrics || [];
@@ -135,7 +140,7 @@ function scrollToActiveLine(idx: number) {
 }
 
 function syncLyrics() {
-  if (!store.isPlaying || lines.value.length === 0) return;
+  if (!store.isPlaying || unsynced.value || lines.value.length === 0) return;
   // liveElapsed() (action) is recomputed now; the cached `elapsed` getter only
   // refreshed on server pushes, leaving highlights ~half a line behind (#107).
   const elapsed = store.liveElapsed();
@@ -256,24 +261,28 @@ onUnmounted(() => {
   flex: 1;
   overflow: hidden;
   position: relative;
-  mask-image: linear-gradient(
-    transparent 0%,
-    black 15%,
-    black 85%,
-    transparent 100%
-  );
-  -webkit-mask-image: linear-gradient(
-    transparent 0%,
-    black 15%,
-    black 85%,
-    transparent 100%
-  );
+
+  &:not(.lyrics-untimed) {
+    mask-image: linear-gradient(transparent 0%, black 15%, black 85%, transparent 100%);
+    -webkit-mask-image: linear-gradient(transparent 0%, black 15%, black 85%, transparent 100%);
+  }
 }
 
 .lyrics-scroll {
   height: 100%;
   overflow: hidden;
   position: relative;
+}
+
+.lyrics-plain {
+  height: 100%;
+  overflow-y: auto;
+  padding: 16px 0;
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 18px;
+  line-height: 1.8;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .lyrics-inner {

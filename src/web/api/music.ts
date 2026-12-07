@@ -2,6 +2,7 @@ import express, { Router, type Request, type Response } from "express";
 import type { MusicProvider, Song, Album, SearchResult } from "../../music/provider.js";
 import { musicRequestError } from "../../music/request-error.js";
 import { YouTubeProvider } from "../../music/youtube.js";
+import { isSubsonicQuality, type SubsonicProvider } from "../../music/subsonic.js";
 import type { Logger } from "../../logger.js";
 import { isProviderEnabled, defaultPlatform, saveConfig, type BotConfig } from "../../data/config.js";
 import type { BotDatabase } from "../../data/database.js";
@@ -77,6 +78,7 @@ export function createMusicRouter(
   // is on, a request carrying a linked account reads through that account
   // instead of the bot's shared login. Omitted by unit-test routers → shared.
   database?: BotDatabase,
+  subsonicProvider?: MusicProvider & Pick<SubsonicProvider, "getCover" | "getLatestAlbums">,
 ): Router {
   const router = Router();
   const youtubeProvider: MusicProvider = new YouTubeProvider();
@@ -92,6 +94,7 @@ export function createMusicRouter(
     if (platform === "kugou" && kugouProvider) return kugouProvider;
     if (platform === "spotify" && spotifyProvider) return spotifyProvider;
     if (platform === "jellyfin" && jellyfinProvider) return jellyfinProvider;
+    if (platform === "subsonic" && subsonicProvider) return subsonicProvider;
     return platform === "qq" ? qqProvider : neteaseProvider;
   }
 
@@ -111,6 +114,10 @@ export function createMusicRouter(
     const target = requested ?? (config ? defaultPlatform(config) : "netease");
     if (config && !isProviderEnabled(config, target)) {
       res.status(400).json({ error: `音源未启用：${target} (provider disabled)` });
+      return null;
+    }
+    if (target === "subsonic" && !subsonicProvider) {
+      res.status(501).json({ error: "Subsonic 音源未配置" });
       return null;
     }
     // Per-user accounts: with the feature on, a user who linked their own
@@ -229,8 +236,9 @@ export function createMusicRouter(
       const kProvider = kugouProvider
         ? resolveProviderForRequest(req, "kugou", kugouProvider, scope)
         : kugouProvider;
-      const [jellyfinResult, neteaseResult, qqResult, bilibiliResult, localResult, kugouResult] = await Promise.allSettled([
+      const [jellyfinResult, subsonicResult, neteaseResult, qqResult, bilibiliResult, localResult, kugouResult] = await Promise.allSettled([
         jellyfinProvider && enabled("jellyfin") ? jellyfinProvider.search(q as string, parsedLimit) : Promise.resolve(none),
+        subsonicProvider && enabled("subsonic") ? subsonicProvider.search(q as string, parsedLimit) : Promise.resolve(none),
         enabled("netease") ? nProvider.search(q as string, parsedLimit) : Promise.resolve(none),
         enabled("qq") ? qProvider.search(q as string, parsedLimit) : Promise.resolve(none),
         enabled("bilibili") ? bProvider.search(q as string, parsedLimit) : Promise.resolve(none),
@@ -240,6 +248,7 @@ export function createMusicRouter(
 
       const songs = [
         ...(jellyfinResult.status === "fulfilled" ? jellyfinResult.value.songs : []),
+        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.songs : []),
         ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.songs : []),
         ...(qqResult.status === "fulfilled" ? qqResult.value.songs : []),
         ...(bilibiliResult.status === "fulfilled" ? bilibiliResult.value.songs : []),
@@ -248,17 +257,18 @@ export function createMusicRouter(
       ];
       const albums = [
         ...(jellyfinResult.status === "fulfilled" ? jellyfinResult.value.albums : []),
+        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.albums : []),
         ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.albums : []),
         ...(qqResult.status === "fulfilled" ? qqResult.value.albums : []),
       ];
       const playlists = [
         ...(jellyfinResult.status === "fulfilled" ? jellyfinResult.value.playlists : []),
+        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.playlists : []),
         ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.playlists : []),
         ...(qqResult.status === "fulfilled" ? qqResult.value.playlists : []),
       ];
-      // Artists come only from the sources that model them (netease/qq); other
-      // providers simply contribute nothing.
       const artists = [
+        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.artists ?? [] : []),
         ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.artists ?? [] : []),
         ...(qqResult.status === "fulfilled" ? qqResult.value.artists ?? [] : []),
       ];
@@ -484,6 +494,7 @@ export function createMusicRouter(
   router.get("/providers", (_req, res) => {
     const ALL_PLATFORMS = [
       "jellyfin",
+      "subsonic",
       "netease",
       "qq",
       "bilibili",
@@ -493,9 +504,40 @@ export function createMusicRouter(
       "local",
     ];
     res.json({
-      enabled: config ? ALL_PLATFORMS.filter((p) => isProviderEnabled(config, p)) : ALL_PLATFORMS,
+      enabled: ALL_PLATFORMS.filter((p) => (p !== "subsonic" || subsonicProvider) && (!config || isProviderEnabled(config, p))),
       default: config ? defaultPlatform(config) : "netease",
     });
+  });
+
+  router.get("/subsonic/latest-albums", async (req, res) => {
+    if (!resolveProvider("subsonic", res, req) || !subsonicProvider) return;
+    const requested = typeof req.query.limit === "string" ? Number(req.query.limit) : NaN;
+    const limit = Number.isSafeInteger(requested) && requested > 0 ? requested : undefined;
+    try {
+      res.json({ albums: await subsonicProvider.getLatestAlbums(limit) });
+    } catch (err) {
+      const error = musicRequestError(err);
+      logger.error({ err: error }, "Subsonic latest albums failed");
+      res.status(502).json({ error: error.message });
+    }
+  });
+
+  router.get("/subsonic/cover", async (req, res) => {
+    if (!resolveProvider("subsonic", res, req) || !subsonicProvider) return;
+    if (typeof req.query.id !== "string") {
+      res.sendStatus(400);
+      return;
+    }
+    try {
+      const cover = await subsonicProvider.getCover(req.query.id);
+      if (!cover) {
+        res.sendStatus(404);
+        return;
+      }
+      res.set("Cache-Control", "private, max-age=300").type(cover.contentType).send(cover.data);
+    } catch {
+      res.sendStatus(502);
+    }
   });
 
   // ─── Jellyfin home-page data ───────────────────────────────────────────
@@ -596,12 +638,23 @@ export function createMusicRouter(
       kugou: kugouProvider?.getQuality() ?? "128",
       spotify: spotifyProvider?.getQuality() ?? "320",
       jellyfin: jellyfinProvider?.getQuality() ?? "direct",
+      subsonic: subsonicProvider?.getQuality() ?? config?.audioQuality.subsonic ?? "direct",
     });
   });
 
   // Set quality
   router.post("/quality", requirePermission("quality"), (req, res) => {
     const { quality, platform } = req.body;
+    if (platform === "subsonic") {
+      if (!isSubsonicQuality(quality)) {
+        res.status(400).json({ error: "无效的 Subsonic 音质选项" });
+        return;
+      }
+      if (!subsonicProvider) {
+        res.status(501).json({ error: "Subsonic 音源未配置" });
+        return;
+      }
+    }
     if (!quality) {
       res.status(400).json({ error: "quality is required" });
       return;
@@ -626,6 +679,9 @@ export function createMusicRouter(
     if ((!platform || platform === "jellyfin") && jellyfinProvider) {
       jellyfinProvider.setQuality(quality);
     }
+    if ((!platform || platform === "subsonic") && isSubsonicQuality(quality)) {
+      subsonicProvider?.setQuality(quality);
+    }
 
     // Persist the (post-apply) per-provider quality so it survives a restart
     // (#125). Snapshotting each provider's getQuality() AFTER setQuality captures
@@ -638,6 +694,7 @@ export function createMusicRouter(
         bilibili: bilibiliProvider.getQuality(),
         kugou: kugouProvider?.getQuality() ?? config.audioQuality.kugou,
         jellyfin: jellyfinProvider?.getQuality() ?? config.audioQuality.jellyfin,
+        subsonic: subsonicProvider?.getQuality() ?? config.audioQuality.subsonic,
       };
       try {
         saveConfig(configPath, config);

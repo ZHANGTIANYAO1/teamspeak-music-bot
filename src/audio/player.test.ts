@@ -23,6 +23,15 @@ function getHeadersArg(args: string[]): string {
 }
 
 describe("buildFfmpegArgs", () => {
+  it("sends provider HTTP headers before opening a stream", () => {
+    const url = "https://music.example.com/rest/stream.view";
+    const args = buildFfmpegArgs(url, 0, { userAgent: "tsmusicbot/1.0", accept: "application/json, */*" });
+    expect(args.slice(args.indexOf("-user_agent"), args.indexOf("-user_agent") + 4)).toEqual([
+      "-user_agent", "tsmusicbot/1.0", "-headers", "Accept: application/json, */*\r\n",
+    ]);
+    expect(args.indexOf("-headers")).toBeLessThan(args.indexOf("-i"));
+  });
+
   it("includes browser User-Agent and Referer for Netease CDN URLs", () => {
     const url = "http://m701.music.126.net/some/path/song.mp3?vuutv=abc";
     const args = buildFfmpegArgs(url, 0);
@@ -321,6 +330,36 @@ describe("AudioPlayer FFmpeg stderr handling", () => {
       get closed() { return closed; },
     };
   }
+
+  it.each([[0, "clean-eof"], [1, undefined]] as const)(
+    "marks decoded frames and distinguishes a clean EOF from a decoder failure (%s)",
+    (code, reason) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const child = Object.assign(new EventEmitter(), {
+        pid: undefined, stdout: new PassThrough(), stderr: new PassThrough(),
+      });
+      vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+      const player = new AudioPlayer(silentLogger);
+      const durations: (number | undefined)[] = [];
+      const onEnd = vi.fn();
+      player.on("frame", (_frame, duration?: number) => durations.push(duration));
+      player.on("trackEnd", onEnd);
+      try {
+        player.play("https://cdn.example/audio");
+        vi.advanceTimersByTime(20);
+        child.stdout.write(Buffer.alloc(3840));
+        child.emit("exit", code, null);
+        vi.advanceTimersByTime(40);
+        expect(durations).toEqual([undefined, 20]);
+        expect(onEnd).toHaveBeenCalledExactlyOnceWith(reason);
+      } finally {
+        player.stop();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   for (const path of ["URL", "temp file"] as const) {
     it(`drains the ${path} child stderr so a large diagnostic write cannot block PCM output`, async () => {

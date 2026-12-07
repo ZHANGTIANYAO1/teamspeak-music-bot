@@ -17,6 +17,7 @@ import {
   getDefaultConfig,
   type BotConfig,
   type JellyfinConfig,
+  type SubsonicConfig,
   type VoiceDuckingConfig,
 } from "../../data/config.js";
 import { SESSION_COOKIE_NAME } from "../auth/validateSession.js";
@@ -663,6 +664,7 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
   let config: BotConfig;
   let botDb: BotDatabase;
   let configureCalls: JellyfinConfig[];
+  let subsonicConfigureCalls: SubsonicConfig[];
 
   beforeEach(() => {
     botDb = createDatabase(":memory:");
@@ -670,6 +672,7 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
     configPath = join(tmpDir, "config.json");
     config = getDefaultConfig();
     configureCalls = [];
+    subsonicConfigureCalls = [];
   });
 
   afterEach(() => {
@@ -689,6 +692,7 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
         fakeManager, config, configPath, pino({ level: "silent" }), botDb, avatarStore,
         undefined, undefined, undefined,
         { configure: (cfg: JellyfinConfig) => configureCalls.push({ ...cfg }) },
+        { configure: (cfg: SubsonicConfig) => subsonicConfigureCalls.push({ ...cfg }) },
       ),
     );
     return app;
@@ -700,6 +704,38 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
     expect(config.perUserMusicAccounts).toBe(false);
     await request(mountBot()).post("/api/bot/settings").send({ perUserMusicAccounts: true }).expect(200);
     expect(config.perUserMusicAccounts).toBe(true);
+  });
+
+  it("hot-configures Subsonic, masks credentials, and toggles that source independently", async () => {
+    const app = mountBot();
+    const originalSources = [...config.enabledProviders];
+    const connection = { serverUrl: "https://music.example.com/rest", username: "listener", password: "secret" };
+    const enabled = await request(app).post("/api/bot/settings")
+      .send({ subsonic: connection, enabledProviders: [...originalSources, "subsonic"], defaultPlatform: "subsonic" })
+      .expect(200);
+    expect(enabled.body.enabledProviders).toEqual([...originalSources, "subsonic"]);
+    expect(enabled.body.defaultPlatform).toBe("subsonic");
+    expect(enabled.body.subsonic).toEqual({
+      serverUrl: connection.serverUrl, username: connection.username, hasPassword: true,
+    });
+    const settings = await request(app).get("/api/bot/settings").expect(200);
+    expect(settings.body.subsonic).toEqual(enabled.body.subsonic);
+    expect(subsonicConfigureCalls).toEqual([connection]);
+    expect(JSON.parse(readFileSync(configPath, "utf-8")).subsonic).toEqual(connection);
+
+    await request(app).post("/api/bot/settings")
+      .send({ subsonic: { serverUrl: "https://other.example.com", password: "" } }).expect(400);
+    expect(subsonicConfigureCalls).toHaveLength(1);
+
+    const untouched = await request(app).post("/api/bot/settings")
+      .send({ subsonic: { password: "" } }).expect(200);
+    expect(untouched.body.enabledProviders).toEqual([...originalSources, "subsonic"]);
+
+    const disabled = await request(app).post("/api/bot/settings")
+      .send({ subsonic: { password: "" }, enabledProviders: originalSources }).expect(200);
+    expect(disabled.body.enabledProviders).toEqual(originalSources);
+    expect(disabled.body.defaultPlatform).toBeNull();
+    expect(subsonicConfigureCalls[1]).toEqual(connection);
   });
 
   it("GET /settings exposes a masked jellyfin block (no password/apiKey echo)", async () => {

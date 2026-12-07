@@ -360,6 +360,55 @@
       </div>
     </section>
 
+    <section v-if="can('platform.auth') || can('bot.manage')" class="settings-section" v-show="activeCategory === 'music'">
+      <h2 class="section-title">Subsonic 音乐库（可选）</h2>
+      <div class="account-card">
+        <p v-if="!can('bot.manage')" class="profile-section-hint">
+          测试连接和修改 Subsonic 设置需要「机器人管理」权限。
+        </p>
+        <p v-else-if="!subsonicLoaded" class="profile-section-hint">
+          {{ subsonicLoadFailed ? 'Subsonic 设置加载失败，请刷新页面重试。' : '正在加载 Subsonic 设置…' }}
+        </p>
+        <fieldset class="subsonic-fields" :disabled="!can('bot.manage') || !subsonicLoaded || subsonicBusy !== null">
+          <label class="profile-toggle behavior-toggle spotify-toggle">
+            <div class="profile-toggle-text">
+              <div class="profile-toggle-label">启用 Subsonic 音源</div>
+              <div class="profile-toggle-hint">开启后 Subsonic 出现在搜索、首页与聊天命令（!play -u）的音源列表中。默认关闭，点击下方「保存」后生效。</div>
+            </div>
+            <input v-model="subsonicForm.enabled" type="checkbox" class="profile-toggle-switch" />
+          </label>
+          <div class="form-group">
+            <label for="subsonic-server">服务器地址</label>
+            <input id="subsonic-server" v-model="subsonicForm.serverUrl" class="input" type="url" autocomplete="off" placeholder="https://music.example.com" />
+          </div>
+          <div class="form-group">
+            <label for="subsonic-username">用户名</label>
+            <input id="subsonic-username" v-model="subsonicForm.username" class="input" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="subsonic-password">密码</label>
+            <input
+              id="subsonic-password"
+              v-model="subsonicForm.password"
+              class="input"
+              type="password"
+              autocomplete="new-password"
+              :placeholder="subsonicHasPassword ? '地址和用户名不变时可留空' : '服务器账户密码'"
+            />
+          </div>
+          <div class="spotify-actions">
+            <button class="btn-secondary" type="button" @click="submitSubsonic('test')">
+              {{ subsonicBusy === 'test' ? '测试中…' : '测试连接' }}
+            </button>
+            <button class="btn-primary" type="button" @click="submitSubsonic('save')">
+              {{ subsonicBusy === 'save' ? '保存中…' : '保存' }}
+            </button>
+          </div>
+        </fieldset>
+        <p v-if="subsonicMessage" class="spotify-message" :class="`tone-${subsonicMessage.tone}`" role="status">{{ subsonicMessage.text }}</p>
+      </div>
+    </section>
+
     <!-- Music Account - QR Code Login (platform auth) requires platform.auth.
          Cards for sources disabled via enabledProviders are hidden. -->
     <section v-if="can('platform.auth') && (providerOn('netease') || providerOn('qq') || providerOn('bilibili') || providerOn('kugou'))" class="settings-section" v-show="activeCategory === 'music'">
@@ -659,7 +708,7 @@
       <p class="profile-section-hint">
         设置不带音源参数时（如聊天里的 <code>!play 歌名</code> 或网页搜索）默认使用的音源。
         例如把默认音源设为「哔哩哔哩」后，点播 B 站音乐就不用每次都加 <code>-b</code>。
-        选择「自动」则按内置优先级挑选第一个已启用的音源（网易云 → QQ → 酷狗 → Jellyfin → 哔哩哔哩 → YouTube）。
+        选择「自动」则按内置优先级挑选第一个已启用的音源（网易云 → QQ → 酷狗 → Jellyfin → Subsonic → 哔哩哔哩 → YouTube）。
       </p>
       <div class="setting-row">
         <div class="setting-label">
@@ -802,7 +851,7 @@
           </button>
         </div>
       </div>
-      <div v-if="providerOn('netease') || providerOn('qq') || providerOn('kugou') || providerOn('bilibili')" class="setting-row">
+      <div v-if="sharedQualitySources.some(providerOn)" class="setting-row">
         <div class="setting-label">
           <Icon icon="mdi:music-note-eighth" class="setting-icon" />
           音源质量
@@ -813,6 +862,7 @@
             :key="q.value"
             class="quality-btn"
             :class="{ active: currentQuality === q.value }"
+            :disabled="qualitySaving"
             @click="setQuality(q.value)"
           >
             <div class="quality-name">{{ q.label }}</div>
@@ -1401,7 +1451,11 @@ const kugouCookie = ref('');
 const commandPrefix = ref('!');
 
 // Audio quality
-const currentQuality = ref('exhigh');
+const sharedQualitySources = ['netease', 'qq', 'kugou', 'bilibili', 'subsonic'];
+const neteaseQuality = ref('exhigh');
+const subsonicQuality = ref('direct');
+const currentQuality = computed(() => enabledProviders.value.includes('subsonic') ? subsonicQuality.value : neteaseQuality.value);
+const qualitySaving = ref(false);
 const qualityLevels = [
   { value: 'standard', label: '标准', desc: '128kbps MP3' },
   { value: 'higher', label: '较高', desc: '192kbps MP3' },
@@ -1409,7 +1463,7 @@ const qualityLevels = [
   { value: 'lossless', label: '无损', desc: 'FLAC' },
   { value: 'hires', label: 'Hi-Res', desc: '高解析度' },
   { value: 'jymaster', label: '超清母带', desc: '最高质量' },
-];
+] as const;
 
 // Jellyfin quality tiers (direct = untranscoded original; the rest are
 // server-side transcodes for low-bandwidth Jellyfin links).
@@ -1424,16 +1478,24 @@ const jellyfinQualityLevels = [
 async function loadQuality() {
   try {
     const res = await axios.get('/api/music/quality');
-    currentQuality.value = res.data.netease || 'exhigh';
+    neteaseQuality.value = res.data.netease || 'exhigh';
+    subsonicQuality.value = res.data.subsonic || 'direct';
     jellyfinQuality.value = res.data.jellyfin || 'direct';
   } catch { /* ignore */ }
 }
 
 async function setQuality(q: string) {
-  currentQuality.value = q;
+  if (qualitySaving.value) return;
+  qualitySaving.value = true;
   try {
     await axios.post('/api/music/quality', { quality: q });
-  } catch { /* ignore */ }
+    neteaseQuality.value = q;
+    subsonicQuality.value = q;
+  } catch {
+    store.notify('保存音质设置失败', 'error');
+  } finally {
+    qualitySaving.value = false;
+  }
 }
 
 async function setJellyfinQuality(q: string) {
@@ -1493,6 +1555,7 @@ const PROVIDER_LABELS: Record<string, string> = {
   bilibili: '哔哩哔哩',
   youtube: 'YouTube',
   jellyfin: 'Jellyfin',
+  subsonic: 'Subsonic',
 };
 // Empty string = "auto" (follow the fixed priority order); persisted as null.
 const defaultPlatformForm = ref('');
@@ -1550,6 +1613,55 @@ const jellyfinMessageTone = ref<'ok' | 'warn'>('ok');
 // providers with the empty placeholder list.
 const jellyfinEnabledForm = ref(false);
 const enabledProvidersLoaded = ref(false);
+
+const subsonicForm = reactive({ enabled: false, serverUrl: '', username: '', password: '' });
+const subsonicLoaded = ref(false);
+const subsonicLoadFailed = ref(false);
+const subsonicHasPassword = ref(false);
+const subsonicBusy = ref<'test' | 'save' | null>(null);
+const subsonicMessage = ref<{ text: string; tone: 'ok' | 'warn' } | null>(null);
+
+function applySubsonicConfig(config?: { serverUrl: string; username: string; hasPassword: boolean }, enabled = false) {
+  if (!config) return;
+  Object.assign(subsonicForm, {
+    enabled, serverUrl: config.serverUrl, username: config.username, password: '',
+  });
+  subsonicHasPassword.value = config.hasPassword;
+  subsonicLoaded.value = true;
+  subsonicLoadFailed.value = false;
+}
+
+async function submitSubsonic(action: 'test' | 'save') {
+  subsonicBusy.value = action;
+  subsonicMessage.value = null;
+  const { enabled, ...connection } = subsonicForm;
+  try {
+    if (action === 'test') {
+      const { data } = await axios.post('/api/auth/subsonic/test', connection);
+      subsonicMessage.value = data.ok
+        ? { tone: 'ok', text: ['连接成功', data.serverName, data.version].filter(Boolean).join(' · ') }
+        : { tone: 'warn', text: data.error ?? '连接失败' };
+      return;
+    }
+    const payload: Record<string, unknown> = { subsonic: connection };
+    if (enabledProvidersLoaded.value) {
+      const others = enabledProviders.value.filter((p) => p !== 'subsonic');
+      payload.enabledProviders = enabled ? [...others, 'subsonic'] : others;
+    }
+    const { data } = await axios.post('/api/bot/settings', payload);
+    enabledProviders.value = data.enabledProviders;
+    enabledProvidersLoaded.value = true;
+    applySubsonicConfig(data.subsonic, Array.isArray(data.enabledProviders) && data.enabledProviders.includes('subsonic'));
+    defaultPlatformForm.value = data.defaultPlatform ?? '';
+    store.lastFetchTime = 0;
+    await store.fetchProviders();
+    subsonicMessage.value = { tone: 'ok', text: '已保存' };
+  } catch (err: any) {
+    subsonicMessage.value = { tone: 'warn', text: err?.response?.data?.error ?? 'Subsonic 请求失败' };
+  } finally {
+    subsonicBusy.value = null;
+  }
+}
 
 // Populate from the masked GET /api/bot/settings response — secrets never
 // round-trip, only hasPassword/hasApiKey.
@@ -1931,9 +2043,12 @@ async function loadIdleTimeout() {
       jellyfinEnabledForm.value = res.data.enabledProviders.includes('jellyfin');
       enabledProvidersLoaded.value = true;
     }
+    applySubsonicConfig(res.data.subsonic, Array.isArray(res.data.enabledProviders) && res.data.enabledProviders.includes('subsonic'));
+    subsonicLoadFailed.value = !subsonicLoaded.value;
     // null (unset) → "" so the select shows "自动（按优先级）".
     defaultPlatformForm.value = res.data.defaultPlatform ?? '';
   } catch {
+    if (!subsonicLoaded.value) subsonicLoadFailed.value = true;
     if (!voiceDuckingLoaded.value) {
       voiceDuckingMessageTone.value = 'warn';
       voiceDuckingMessage.value = '语音闪避设置加载失败，请刷新页面重试';
@@ -2276,7 +2391,7 @@ async function saveAccent() {
 // Navigation mirrors section permissions; hidden sections keep their form state.
 const settingsCategories = [
   { id: 'bots', title: '机器人', summary: '实例与 TeamSpeak 配置', icon: 'mdi:robot-outline', description: '创建和管理机器人实例，配置服务器连接与 TeamSpeak 展示行为。' },
-  { id: 'music', title: '音乐平台', summary: '平台登录与音乐库连接', icon: 'mdi:music-box-multiple-outline', description: '登录音乐平台，连接 Jellyfin 音乐库，或配置 Spotify 播放。' },
+  { id: 'music', title: '音乐平台', summary: '平台登录与音乐库连接', icon: 'mdi:music-box-multiple-outline', description: '登录音乐平台、连接自建音乐库或配置 Spotify 播放。' },
   { id: 'playback', title: '播放与音质', summary: '音源、音质与播放行为', icon: 'mdi:tune-variant', description: '设置默认音乐来源、播放音质，以及闲置退出和语音压低等行为。' },
   { id: 'commands', title: '聊天命令', summary: '命令前缀与使用权限', icon: 'mdi:console-line', description: '设置 TeamSpeak 聊天命令的触发前缀，以及命令使用权限。' },
   { id: 'access', title: '用户与权限', summary: '成员管理与游客访问', icon: 'mdi:shield-account-outline', description: '管理成员账户和权限，设置游客可以访问和操作的功能。' },
@@ -2289,7 +2404,7 @@ const categoryHeader = ref<HTMLElement | null>(null);
 const visibleCategories = computed(() => settingsCategories.filter((category) => {
   if (session.isGuest.value) return category.id === 'appearance';
   if (category.id === 'bots') return can('bot.manage');
-  if (category.id === 'music') return can('platform.auth');
+  if (category.id === 'music') return can('platform.auth') || can('bot.manage');
   if (category.id === 'playback') return can('bot.manage') || can('quality');
   if (category.id === 'access' || category.id === 'audit') return session.isAdmin.value;
   return true;
@@ -3149,6 +3264,7 @@ onUnmounted(() => {
 
 .spotify-toggle { padding-top: 0; margin-bottom: 4px; }
 .spotify-row { margin-top: 4px; }
+.subsonic-fields { border: 0; margin: 0; padding: 0; min-inline-size: 0; }
 
 .spotify-btn-group {
   display: flex;
