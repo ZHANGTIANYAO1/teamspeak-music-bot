@@ -164,6 +164,26 @@ describe("SubsonicProvider", () => {
     expect(result.artists?.[0]?.avatarUrl).toBe("https://img.example.test/artist.jpg");
   });
 
+  it("proxies an absolute cover-art endpoint from the configured library without returning authentication", async () => {
+    artistImageUrl = new URL("getCoverArt.view?id=ar-1&u=listener&s=fixture&t=fixture", serverUrl).href;
+    const result = await provider.search("歌手", 1);
+    expect(result.artists?.[0]?.avatarUrl).toBe("/api/music/subsonic/cover?id=ar-1");
+  });
+
+  it.each([
+    "https://img.example.test/art.jpg?u=listener&s=fixture&t=fixture",
+    "https://listener:fixture@img.example.test/art.jpg",
+  ])("uses the opaque cover when an artist URL includes authentication", async (url) => {
+    artistImageUrl = url;
+    const result = await provider.search("歌手", 1);
+    expect(result.artists?.[0]?.avatarUrl).toBe("/api/music/subsonic/cover?id=ar-1");
+  });
+
+  it("handles absolute cover URLs through the provider's profile cover path", async () => {
+    await expect(provider.getProfileCover(new URL("avatar.png", serverUrl).href)).resolves.toBeNull();
+    expect(urls).toHaveLength(0);
+  });
+
   it("falls back to coverArt when artistImageUrl only carries an opaque id", async () => {
     artistImageUrl = "ar-1";
     const result = await provider.search("歌手", 1);

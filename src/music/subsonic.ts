@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import { Agent as HttpAgent } from "node:http";
+import { Agent as HttpsAgent } from "node:https";
 import { isIP } from "node:net";
 import axios from "axios";
 import { subsonicRestUrl, type SubsonicConfig } from "../data/config.js";
@@ -114,15 +116,16 @@ function isCoverId(id: string): boolean {
   return !!id.trim() && id.length <= 1024 && !/[\x00-\x1f\x7f\\]/u.test(id) && !id.includes("://") && !id.trimStart().startsWith("//");
 }
 
-function absoluteHttpUrl(value?: string): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) return undefined;
-  try {
-    const url = new URL(trimmed);
-    return (url.protocol === "http:" || url.protocol === "https:") && !!url.hostname ? trimmed : undefined;
-  } catch {
-    return undefined;
-  }
+function absoluteHttpUrl(value?: string): URL | null {
+  if (!value) return null;
+  const url = URL.parse(value);
+  return url && (url.protocol === "http:" || url.protocol === "https:") ? url : null;
+}
+
+function hasUrlAuthentication(url: URL): boolean {
+  const params = url.searchParams;
+  return !!(url.username || url.password || params.has("p") || params.has("apiKey") ||
+    (params.has("t") && (params.has("s") || params.has("u"))));
 }
 
 function isForbiddenAddress(address: string): boolean {
@@ -134,22 +137,25 @@ function isForbiddenAddress(address: string): boolean {
   if (version === 6) {
     const v6 = address.toLowerCase();
     if (v6.startsWith("::ffff:")) return isForbiddenAddress(v6.slice(7));
-    return v6 === "::" || v6 === "::1" || v6.startsWith("fe80") || v6.startsWith("ff");
+    return v6 === "::" || v6 === "::1" || /^fe[89ab]/.test(v6) || v6.startsWith("ff");
   }
   return true;
 }
 
-async function isAllowedCoverHost(hostname: string): Promise<boolean> {
-  const bare = hostname.replace(/^\[|\]$/g, "");
-  if (!bare) return false;
-  if (isIP(bare)) return !isForbiddenAddress(bare);
-  try {
-    const records = await lookup(bare, { all: true, verbatim: true });
-    return records.length > 0 && records.every((record) => !isForbiddenAddress(record.address));
-  } catch {
-    return false;
-  }
-}
+// Use the addresses we validate for the actual socket. Dedicated agents keep
+// the validated path separate from connections opened by the trusted API client.
+const coverSocket = {
+  proxy: false as const,
+  httpAgent: new HttpAgent({ keepAlive: false }),
+  httpsAgent: new HttpsAgent({ keepAlive: false }),
+  lookup: async (hostname: string): Promise<[{ address: string; family: 4 | 6 }[]]> => {
+    const records = await lookup(hostname, { all: true });
+    if (!records.length || records.some(({ address }) => isForbiddenAddress(address))) {
+      throw new SubsonicError("不允许从该地址获取 Subsonic 封面");
+    }
+    return [records.map(({ address, family }) => ({ address, family: family as 4 | 6 }))];
+  },
+};
 
 export class SubsonicProvider implements MusicProvider {
   readonly platform = "subsonic" as const;
@@ -171,9 +177,16 @@ export class SubsonicProvider implements MusicProvider {
   }
 
   private coverUrl(id?: string): string {
-    // Some servers hand back a ready-made absolute URL instead of an opaque cover
-    // id; pass it straight through so clients can load it.
-    if (id && /^https?:\/\//i.test(id)) return id;
+    const absolute = absoluteHttpUrl(id);
+    if (absolute) {
+      const rest = subsonicRestUrl(this.config.serverUrl);
+      if (rest && absolute.origin === rest.origin && absolute.pathname === `${rest.pathname}getCoverArt.view`) {
+        id = absolute.searchParams.get("id") ?? undefined;
+      } else {
+        // Portable image URLs can go to the browser; library credentials stay server-side.
+        return hasUrlAuthentication(absolute) ? "" : absolute.href;
+      }
+    }
     return id && isCoverId(id) ? `${COVER_PATH}?${new URLSearchParams({ id })}` : "";
   }
 
@@ -199,9 +212,10 @@ export class SubsonicProvider implements MusicProvider {
   }
 
   private mapArtist(artist: SubsonicArtist): Artist {
-    const image = absoluteHttpUrl(artist.artistImageUrl) ?? artist.coverArt;
+    const image = absoluteHttpUrl(artist.artistImageUrl)
+      ? this.coverUrl(artist.artistImageUrl) : "";
     return {
-      id: artist.id, name: artist.name, avatarUrl: this.coverUrl(image),
+      id: artist.id, name: artist.name, avatarUrl: image || this.coverUrl(artist.coverArt),
       albumCount: artist.albumCount ?? artist.album?.length, platform: this.platform,
     };
   }
@@ -523,12 +537,20 @@ export class SubsonicProvider implements MusicProvider {
     return this.fetchCover(this.url("getCoverArt", { id, size }));
   }
 
-  private async fetchCover(url: URL, hops = 0, deadline = Date.now() + COVER_TOTAL_TIMEOUT_MS): Promise<{ data: Buffer; contentType: string } | null> {
-    if (Date.now() >= deadline) return null;
+  private async fetchCover(
+    url: URL,
+    checkTarget = false,
+    hops = 0,
+    signal = AbortSignal.timeout(COVER_TOTAL_TIMEOUT_MS),
+  ): Promise<{ data: Buffer; contentType: string } | null> {
+    if (signal.aborted) return null;
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    // Node skips a custom DNS lookup for literal addresses.
+    if (checkTarget && isIP(host) && isForbiddenAddress(host)) return null;
     try {
       const res = await http.get<Buffer>(url.href, {
-        responseType: "arraybuffer", maxContentLength: COVER_LIMIT,
-        timeout: Math.max(1, deadline - Date.now()),
+        responseType: "arraybuffer", maxContentLength: COVER_LIMIT, signal,
+        ...(checkTarget ? coverSocket : {}),
         validateStatus: (status) => (status >= 200 && status < 400) || status === 404,
       });
       if (res.status >= 300 && res.status < 400) {
@@ -541,8 +563,8 @@ export class SubsonicProvider implements MusicProvider {
           return null;
         }
         if ((next.protocol !== "http:" && next.protocol !== "https:") || next.username || next.password) return null;
-        if (!(await isAllowedCoverHost(next.hostname))) return null;
-        return this.fetchCover(next, hops + 1, deadline);
+        if (next.origin !== url.origin && hasUrlAuthentication(next)) return null;
+        return this.fetchCover(next, true, hops + 1, signal);
       }
       const contentType = String(res.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
       return res.status === 200 && RASTER_TYPES.has(contentType) ? { data: res.data, contentType } : null;
@@ -551,10 +573,14 @@ export class SubsonicProvider implements MusicProvider {
     }
   }
 
-  getProfileCover(coverUrl: string): Promise<Buffer | null> | undefined {
-    if (!coverUrl.startsWith(`${COVER_PATH}?`)) return undefined;
-    const id = new URLSearchParams(coverUrl.slice(COVER_PATH.length)).get("id");
-    return id ? this.getCover(id, 200).then((cover) => cover?.data ?? null) : undefined;
+  async getProfileCover(coverUrl: string): Promise<Buffer | null> {
+    const resolved = coverUrl.startsWith(`${COVER_PATH}?`) ? coverUrl : this.coverUrl(coverUrl);
+    if (resolved.startsWith(`${COVER_PATH}?`)) {
+      const id = new URLSearchParams(resolved.slice(COVER_PATH.length)).get("id");
+      return id ? (await this.getCover(id, 200))?.data ?? null : null;
+    }
+    const absolute = absoluteHttpUrl(resolved);
+    return absolute ? (await this.fetchCover(absolute, true))?.data ?? null : null;
   }
 
   getAuthStatus(): Promise<AuthStatus> {
