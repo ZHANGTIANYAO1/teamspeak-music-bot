@@ -145,10 +145,24 @@ describe("config", () => {
     }
   });
 
-  it("defaults to the online sources with jellyfin as opt-in (disabled)", () => {
+  it("defaults to the online sources with private libraries opt-in", () => {
     const config = getDefaultConfig();
     expect(config.enabledProviders).toEqual(["netease", "qq", "bilibili", "youtube", "kugou"]);
     expect(config.enabledProviders).not.toContain("jellyfin");
+    expect(config.enabledProviders).not.toContain("subsonic");
+  });
+
+  it("never infers Subsonic opt-in from credentials or a stale default", () => {
+    const path = join(makeTmpDir(), "config.json");
+    const subsonic = { serverUrl: "https://music.example", username: "alice", password: "test" };
+    for (const enabledProviders of [undefined, null, [], ["qq"]]) {
+      writeFileSync(path, JSON.stringify({ subsonic, enabledProviders, defaultPlatform: "subsonic" }));
+      const config = loadConfig(path);
+      expect(config.subsonic).toEqual(subsonic);
+      expect(config.enabledProviders).not.toContain("subsonic");
+      expect(config.defaultPlatform).toBeNull();
+      expect(defaultPlatform(config)).not.toBe("subsonic");
+    }
   });
 
   it("keeps pre-gating behavior for legacy configs without enabledProviders", () => {

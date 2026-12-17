@@ -112,7 +112,7 @@ export function createMusicRouter(
   ): MusicProvider | null {
     const requested = typeof platform === "string" && platform ? platform : undefined;
     const target = requested ?? (config ? defaultPlatform(config) : "netease");
-    if (config && !isProviderEnabled(config, target)) {
+    if (config ? !isProviderEnabled(config, target) : target === "subsonic") {
       res.status(400).json({ error: `音源未启用：${target} (provider disabled)` });
       return null;
     }
@@ -223,7 +223,7 @@ export function createMusicRouter(
       // Provider gating (#enabledProviders): disabled sources are skipped, not
       // searched. Jellyfin (an opt-in source) leads the merged results when
       // enabled — a self-hosted library match is almost always the wanted one.
-      const enabled = (p: string) => !config || isProviderEnabled(config, p);
+      const enabled = (p: string) => config ? isProviderEnabled(config, p) : p !== "subsonic";
       const none: SearchResult = { songs: [], albums: [], playlists: [] };
       // Unified search hits every source at once, so each one has to be scoped
       // individually — otherwise a member with their own linked account would
@@ -504,7 +504,7 @@ export function createMusicRouter(
       "local",
     ];
     res.json({
-      enabled: ALL_PLATFORMS.filter((p) => (p !== "subsonic" || subsonicProvider) && (!config || isProviderEnabled(config, p))),
+      enabled: ALL_PLATFORMS.filter((p) => (p !== "subsonic" || (subsonicProvider && config)) && (!config || isProviderEnabled(config, p))),
       default: config ? defaultPlatform(config) : "netease",
     });
   });
@@ -646,6 +646,10 @@ export function createMusicRouter(
   router.post("/quality", requirePermission("quality"), (req, res) => {
     const { quality, platform } = req.body;
     if (platform === "subsonic") {
+      if (!config || !isProviderEnabled(config, platform)) {
+        res.status(400).json({ error: "Subsonic 音源未启用" });
+        return;
+      }
       if (!isSubsonicQuality(quality)) {
         res.status(400).json({ error: "无效的 Subsonic 音质选项" });
         return;
@@ -679,7 +683,9 @@ export function createMusicRouter(
     if ((!platform || platform === "jellyfin") && jellyfinProvider) {
       jellyfinProvider.setQuality(quality);
     }
-    if ((!platform || platform === "subsonic") && isSubsonicQuality(quality)) {
+    // Online-source quality changes must not override a private server's
+    // direct-stream setting or opt it into transcoding.
+    if (platform === "subsonic") {
       subsonicProvider?.setQuality(quality);
     }
 

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import express from "express";
 import cookieParser from "cookie-parser";
 import request from "supertest";
@@ -665,6 +665,7 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
   let botDb: BotDatabase;
   let configureCalls: JellyfinConfig[];
   let subsonicConfigureCalls: SubsonicConfig[];
+  const invalidateSubsonicPlayback = vi.fn();
 
   beforeEach(() => {
     botDb = createDatabase(":memory:");
@@ -673,6 +674,7 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
     config = getDefaultConfig();
     configureCalls = [];
     subsonicConfigureCalls = [];
+    invalidateSubsonicPlayback.mockClear();
   });
 
   afterEach(() => {
@@ -681,7 +683,7 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
   });
 
   function mountBot(user: unknown = { role: "admin" }): express.Express {
-    const fakeManager = { getAllBots: () => [] } as unknown as BotManager;
+    const fakeManager = { getAllBots: () => [{ invalidateSubsonicPlayback }] } as unknown as BotManager;
     const avatarStore = createAvatarStore(tmpDir);
     const app = express();
     app.use(express.json());
@@ -704,6 +706,23 @@ describe("bot router /settings jellyfin block + enabledProviders", () => {
     expect(config.perUserMusicAccounts).toBe(false);
     await request(mountBot()).post("/api/bot/settings").send({ perUserMusicAccounts: true }).expect(200);
     expect(config.perUserMusicAccounts).toBe(true);
+  });
+
+  it("hides private Subsonic connection details from callers without bot.manage", async () => {
+    config.subsonic = { serverUrl: "https://music.example", username: "private", password: "secret" };
+    const member = mountBot({ role: "member", capabilities: new Set() });
+    const response = await request(member).get("/api/bot/settings").expect(200);
+    expect(response.body.subsonic).toBeUndefined();
+    await request(member).post("/api/bot/settings").send({ enabledProviders: ["subsonic"] }).expect(403);
+    expect(config.enabledProviders).not.toContain("subsonic");
+  });
+
+  it("invalidates active Subsonic playback even for an enabledProviders-only change", async () => {
+    config.subsonic = { serverUrl: "https://music.example", username: "private", password: "secret" };
+    config.enabledProviders.push("subsonic");
+    await request(mountBot()).post("/api/bot/settings").send({ enabledProviders: ["qq"] }).expect(200);
+    expect(invalidateSubsonicPlayback).toHaveBeenCalledTimes(1);
+    expect(config.subsonic.password).toBe("secret");
   });
 
   it("hot-configures Subsonic, masks credentials, and toggles that source independently", async () => {

@@ -342,6 +342,10 @@ describe("music router POST /quality — persistence (#125)", () => {
 
   it("sets, persists and reads the Subsonic-specific quality", async () => {
     await request(app).post("/api/music/quality").set("Cookie", cookie)
+      .send({ platform: "subsonic", quality: "higher" }).expect(400);
+    expect(subsonic.getQuality()).toBe("direct");
+    config.enabledProviders.push("subsonic");
+    await request(app).post("/api/music/quality").set("Cookie", cookie)
       .send({ platform: "subsonic", quality: "higher" }).expect(200, { success: true, quality: "higher" });
     expect(subsonic.getQuality()).toBe("higher");
     expect(loadConfig(configPath).audioQuality.subsonic).toBe("higher");
@@ -371,7 +375,8 @@ describe("music router POST /quality — persistence (#125)", () => {
     });
   });
 
-  it("ignores foreign broadcast values that a provider rejects (jellyfin)", async () => {
+  it("preserves private library quality when changing online source quality", async () => {
+    config.enabledProviders.push("subsonic");
     const res = await request(app)
       .post("/api/music/quality")
       .set("Cookie", cookie)
@@ -380,8 +385,8 @@ describe("music router POST /quality — persistence (#125)", () => {
     // jellyfin rejects the NetEase-style value → stays at its default tier.
     expect(config.audioQuality.jellyfin).toBe("direct");
     expect(config.audioQuality.netease).toBe("lossless");
-    expect(config.audioQuality.subsonic).toBe("lossless");
-    expect(subsonic.getQuality()).toBe("lossless");
+    expect(config.audioQuality.subsonic).toBe("direct");
+    expect(subsonic.getQuality()).toBe("direct");
   });
 });
 

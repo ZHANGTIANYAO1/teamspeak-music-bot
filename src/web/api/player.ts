@@ -179,7 +179,7 @@ export function createPlayerRouter(
       res.status(403).json({ error: "本地音频播放已关闭" });
       return true;
     }
-    if (platform === "subsonic" && config?.enabledProviders && !config.enabledProviders.includes(platform)) {
+    if (platform === "subsonic" && !config?.enabledProviders?.includes(platform)) {
       res.status(403).json({ error: "Subsonic 音源未启用" });
       return true;
     }
@@ -195,6 +195,7 @@ export function createPlayerRouter(
     try {
       const bot = (req as any).bot;
       const { query, platform } = req.body;
+      if (rejectDisabledSource(res, bot, platform)) return;
       if (!query) {
         res.status(400).json({ error: "query is required" });
         return;
@@ -215,6 +216,7 @@ export function createPlayerRouter(
     try {
       const bot = (req as any).bot;
       const { query, platform } = req.body;
+      if (rejectDisabledSource(res, bot, platform)) return;
       const cmd = parseCommand(`!add ${platformFlag(platform)} ${query}`.trim(), "!");
       if (!cmd) {
         res.status(400).json({ error: "Invalid command" });
@@ -408,6 +410,7 @@ export function createPlayerRouter(
     try {
       const bot = (req as any).bot;
       const { playlistId, platform } = req.body;
+      if (rejectDisabledSource(res, bot, platform)) return;
       const cmd = parseCommand(
         `!playlist ${platformFlag(platform)} ${platform === "subsonic" ? `id:${playlistId}` : playlistId}`.trim(),
         "!"

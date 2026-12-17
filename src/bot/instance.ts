@@ -224,6 +224,7 @@ export class BotInstance extends EventEmitter {
   private spotifyProvider: MusicProvider;
   private jellyfinProvider: MusicProvider;
   private subsonicProvider?: SubsonicProvider;
+  private subsonicSession?: symbol;
   private database: BotDatabase;
   private config: BotConfig;
   private logger: Logger;
@@ -368,7 +369,8 @@ export class BotInstance extends EventEmitter {
       this.logger,
       profileConfig,
       options.tsOptions.nickname,
-      (coverUrl) => this.subsonicProvider?.getProfileCover(coverUrl),
+      (coverUrl) => isProviderEnabled(this.config, "subsonic")
+        ? this.subsonicProvider?.getProfileCover(coverUrl) : undefined,
     );
 
     // Best-effort: a corrupted/locked avatar file must not block bot startup.
@@ -1067,6 +1069,21 @@ export class BotInstance extends EventEmitter {
     return platform === "qq" ? this.qqProvider : this.neteaseProvider;
   }
 
+  /** Revoke old stream URLs on disable or server/account change, including
+   *  a pending URL lookup. Leave the queue and unrelated playback intact. */
+  invalidateSubsonicPlayback(): void {
+    this.subsonicSession = Symbol();
+    if (this.lastSearchResults?.some(song => song.platform === "subsonic")) this.lastSearchResults = [];
+    if (this.streamRecovery?.song.platform === "subsonic") this.streamRecovery = null;
+    if (this.currentStream?.song.platform !== "subsonic") return;
+    this.currentStream = undefined;
+    this.effectiveDuration = undefined;
+    this.player.stop();
+    this.autoPaused = false;
+    void this.profileManager.onSongChange(null).catch(() => this.logger.warn("Profile restore failed"));
+    this.emit("stateChange");
+  }
+
   /** Friendly gate for user-selected platforms (flags / URLs / REST params). */
   assertProviderEnabled(platform: Platform): void {
     if (!isProviderEnabled(this.config, platform)) {
@@ -1132,7 +1149,9 @@ export class BotInstance extends EventEmitter {
     this.playbackRequest = request;
     const generation = this.lifecycleGeneration;
     const current = this.queue.current();
+    const subsonicSession = this.subsonicSession;
     const isCancelled = () => !this.connected || this.lifecycleGeneration !== generation ||
+      (song.platform === "subsonic" && this.subsonicSession !== subsonicSession) ||
       this.playbackRequest !== request || this.queue.current() !== current;
     const fail = (message: string) => onFailure?.({
       platform: song.platform,
@@ -1377,7 +1396,10 @@ export class BotInstance extends EventEmitter {
     // URL renewal reuses this playback object, preserving both the listening
     // time and the submission decision across decoder sessions.
     playback.scrobble = undefined;
-    void scrobble.nowPlaying.then(() => scrobble.report(true)).catch(() => {
+    const session = this.subsonicSession;
+    void scrobble.nowPlaying.then(() => {
+      if (session === this.subsonicSession && isProviderEnabled(this.config, "subsonic")) return scrobble.report(true);
+    }).catch(() => {
       this.logger.debug({ songId: playback.song.id }, "Subsonic playback submission failed");
     });
   }

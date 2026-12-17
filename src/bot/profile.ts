@@ -72,7 +72,7 @@ export class BotProfileManager {
     logger: Logger,
     config: ProfileConfig,
     defaultNickname: string,
-    private readonly resolveCover?: (coverUrl: string) => Promise<Buffer | null> | undefined,
+    private readonly resolveSubsonicCover?: (coverUrl: string) => Promise<Buffer | null> | undefined,
   ) {
     this.tsClient = tsClient;
     this.logger = logger.child({ component: "profile" });
@@ -136,7 +136,7 @@ export class BotProfileManager {
     // 1. Avatar first — file transfer uses its own response tracker and
     //    must run before sendCommandNoWait calls whose orphaned responses
     //    could confuse the command matcher.
-    await this.updateAvatar(song?.coverUrl ?? null, gen);
+    await this.updateAvatar(song, gen);
     if (!this.isCurrentUpdate(context)) return;
 
     // 2. Checked clientupdate sent by the visible client itself.
@@ -211,16 +211,19 @@ export class BotProfileManager {
 
   // --- Internal update methods ---
 
-  private async updateAvatar(coverUrl: string | null, gen: number): Promise<void> {
+  private async updateAvatar(song: QueuedSong | null, gen: number): Promise<void> {
+    const coverUrl = song?.coverUrl;
     if (!this.config.avatarEnabled || this.permDenied.avatar) return;
     try {
       if (!coverUrl) {
         await this.clearAvatar(gen);
         return;
       }
-      // Request a thumbnail from the CDN to stay within TS3's avatar size limit.
-      const thumbUrl = this.thumbnailUrl(coverUrl);
-      const imageBuffer = await (this.resolveCover?.(coverUrl) ?? this.downloadImage(thumbUrl));
+      // Private-library artwork must stay on the provider's validated path,
+      // including when a user supplies the cover URL in a queue request.
+      const imageBuffer = song.platform === "subsonic"
+        ? await this.resolveSubsonicCover?.(coverUrl)
+        : await this.downloadImage(this.thumbnailUrl(coverUrl));
 
       // Check generation after the slow download — bail if superseded.
       if (this.generation !== gen) return;

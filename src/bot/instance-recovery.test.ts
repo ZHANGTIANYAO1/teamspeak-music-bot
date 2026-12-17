@@ -101,6 +101,7 @@ function makeSubsonicBot(duration = 240) {
   song.duration = duration;
   delete song.url;
   bot.config.enabledProviders = ["subsonic"];
+  bot.profileManager.onSongChange = vi.fn(async () => {});
   bot.voteSkipUsers = new Set();
   bot.database = { addPlayHistory: vi.fn() };
   const report = vi.fn<(submission: boolean) => Promise<void>>().mockResolvedValue(undefined);
@@ -124,6 +125,31 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe("finite music CDN recovery", () => {
+  it("stops a disabled Subsonic stream without dropping the queue or reporting more plays", async () => {
+    const { bot, song, start, sendFrames, report } = makeSubsonicBot();
+    await start();
+    bot.config.enabledProviders = [];
+    bot.invalidateSubsonicPlayback();
+    expect(bot.player.getState()).toBe("idle");
+    expect(bot.queue.current()).toBe(song);
+    expect(bot.currentStream).toBeUndefined();
+    sendFrames(1);
+    expect(report).not.toHaveBeenCalled();
+    expect(await bot.resumeInterruptedStream()).toBe(false);
+  });
+
+  it("discards a pending stream URL when the operator disables or replaces the library", async () => {
+    const { bot, song } = makeSubsonicBot();
+    const result = deferred<{ url: string }>();
+    bot.provider.getSongUrl.mockReturnValue(result.promise);
+    const pending = bot.resolveAndPlay(song);
+    bot.invalidateSubsonicPlayback();
+    result.resolve({ url: "https://music.example/old" });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(await pending).toBe(false);
+    expect(bot.player.play).not.toHaveBeenCalled();
+  });
+
   it("keeps Subsonic credentials outside queue state and renews the selected quality", async () => {
     const { bot, song, report, frame, start, sendFrames } = makeSubsonicBot();
     const httpHeaders = { userAgent: "tsmusicbot/1.0", accept: "application/json, */*" };

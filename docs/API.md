@@ -261,7 +261,7 @@ ProfileConfig:`{ avatarEnabled, descriptionEnabled, nicknameEnabled, awayStatusE
 | GET | `/subsonic/latest-albums` | `limit`（默认 12，最多 500） | `{ albums }`（按添加时间由新到旧） |
 | GET | `/subsonic/cover` | `id` | 图片二进制（`Content-Type` 为图片类型；取不到返回 404） |
 | GET | `/quality` | — | `{ netease, qq, bilibili, local, kugou, spotify, jellyfin, subsonic }` |
-| POST | `/quality` | `{ quality, platform? }`（能力 `quality`，省略 `platform` 时应用到支持该音质值的音源） | `{ success, quality }` |
+| POST | `/quality` | `{ quality, platform? }`（能力 `quality`，Subsonic 需启用并显式指定 `platform: "subsonic"`，省略时仅应用到支持该音质值的其他音源） | `{ success, quality }` |
 
 Subsonic 支持 `standard`、`higher`、`exhigh`（分别请求 MP3，码率上限 128、192、320 kbps）、`lossless`（优先 FLAC）、`hires`、`jymaster`（都请求原始流）及 `direct`（服务器默认）。实际格式和码率取决于源文件与服务端的转码能力。 [OpenSubsonic 串流规范](https://opensubsonic.netlify.app/docs/endpoints/stream/)
 

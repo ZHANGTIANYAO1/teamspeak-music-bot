@@ -24,6 +24,22 @@ function page(ids: string[], total: number, hasMore: boolean): ArtistSongPage {
   return { songs: ids.map(song), total, hasMore };
 }
 
+it("rejects disabled Subsonic before dispatching commands, resolving or mutating a queue", async () => {
+  const bot = { executeCommand: vi.fn(), getProviderFor: vi.fn(), runExclusive: vi.fn() };
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { (req as any).user = { role: "admin" }; next(); });
+  app.use("/api/player", createPlayerRouter({ getBot: () => bot } as any, { error: vi.fn() } as any,
+    undefined, undefined, undefined, undefined, { enabledProviders: ["netease"] }));
+  const platform = "subsonic";
+  const body = { platform, query: "music", playlistId: "1", albumId: "2", artistId: "3", song: { ...song("4"), platform } };
+  for (const route of ["play", "add", "fm", "playlist", "play-playlist", "play-album", "play-artist",
+                       "play-song", "play-next-song", "play-now-song", "add-song"]) {
+    await request(app).post("/api/player/b/" + route).send(body).expect(403);
+  }
+  for (const method of Object.values(bot)) expect(method).not.toHaveBeenCalled();
+});
+
 describe("collectArtistSongs (play-artist all:true)", () => {
   it("walks every page until hasMore is false and de-duplicates ids", async () => {
     const pages: Record<number, ArtistSongPage> = {

@@ -350,10 +350,9 @@ const filteredArtists = computed(() =>
 
 const hasLocalSongs = computed(() => localAudioEnabled.value && allSongs.value.some((s) => s.platform === 'local'));
 
-// Server-side source gate (enabledProviders). Until /providers loads, the
-// store list is empty — treat that as "everything shown" so a slow request
-// doesn't blank the bar.
+// A slow or failed /providers request must never advertise a private library.
 function sourceEnabled(p: string): boolean {
+  if (p === 'subsonic' || p === 'jellyfin') return store.enabledProviders.includes(p);
   return store.enabledProviders.length === 0 || store.enabledProviders.includes(p);
 }
 

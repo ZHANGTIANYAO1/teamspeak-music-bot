@@ -73,7 +73,7 @@ export function createBotRouter(
 
   // GET /api/bot/settings — 读取全局 bot 行为设置
   // NOTE: must be registered before "/:id" so it isn't shadowed by the param route.
-  router.get("/settings", requireNotGuest, (_req, res) => {
+  router.get("/settings", requireNotGuest, (req, res) => {
     res.json({
       idleTimeoutMinutes: config.idleTimeoutMinutes ?? 0,
       autoPauseOnEmpty: config.autoPauseOnEmpty,
@@ -88,7 +88,8 @@ export function createBotRouter(
       guestMode: config.guestMode,
       spotify: maskedSpotify(),
       jellyfin: maskedJellyfin(),
-      subsonic: maskedSubsonic(),
+      subsonic: req.user?.role === "admin" || req.user?.capabilities?.has("bot.manage")
+        ? maskedSubsonic() : undefined,
       enabledProviders: config.enabledProviders,
       defaultPlatform: config.defaultPlatform,
     });
@@ -102,12 +103,15 @@ export function createBotRouter(
       ? mergeSubsonicConfig(config.subsonic, sub)
       : undefined;
     const ep = req.body?.enabledProviders;
-    const subsonicEnabled = Array.isArray(ep) ? ep.includes("subsonic") : isProviderEnabled(config, "subsonic");
+    const wasSubsonicEnabled = isProviderEnabled(config, "subsonic");
+    const subsonicEnabled = Array.isArray(ep) ? ep.includes("subsonic") : wasSubsonicEnabled;
+    const connectionChanged = subsonic && (subsonic.serverUrl !== config.subsonic.serverUrl ||
+      subsonic.username !== config.subsonic.username || subsonic.password !== config.subsonic.password);
     if (subsonic?.serverUrl && !subsonicRestUrl(subsonic.serverUrl)) {
       res.status(400).json({ error: "请输入有效的 Subsonic HTTP(S) 服务器地址" });
       return;
     }
-    if (subsonicEnabled && (subsonic || !isProviderEnabled(config, "subsonic"))) {
+    if (subsonicEnabled && (subsonic || !wasSubsonicEnabled)) {
       const connection = subsonic ?? config.subsonic;
       if (!subsonicRestUrl(connection.serverUrl) || !connection.username || !connection.password) {
         res.status(400).json({ error: "启用 Subsonic 需要服务器地址、用户名和密码" });
@@ -261,7 +265,7 @@ export function createBotRouter(
     // An empty array is a valid "all gateable sources off". NOTE: the NetEase/QQ
     // sidecar API servers are only started at boot, so newly enabling those two
     // still needs a restart; jellyfin and the rest take effect immediately.
-    let enabledProviders = Array.isArray(ep)
+    const enabledProviders = Array.isArray(ep)
       ? ep.filter((p: unknown): p is GateableProvider => (GATEABLE_PROVIDERS as readonly string[]).includes(p as string))
       : config.enabledProviders;
 
@@ -284,7 +288,9 @@ export function createBotRouter(
     const providerSettings = { enabledProviders, defaultPlatform, subsonic: subsonic ?? config.subsonic };
     saveConfig(configPath, { ...config, ...providerSettings });
     Object.assign(config, providerSettings);
-    if (subsonic) subsonicProvider?.configure(subsonic);
+    if (connectionChanged || wasSubsonicEnabled !== subsonicEnabled) {
+      subsonicProvider?.configure(config.subsonic);
+    }
 
     // Hot-apply the (possibly re-pointed) Jellyfin connection to the live
     // provider — a Settings save must work without a restart.
@@ -315,6 +321,7 @@ export function createBotRouter(
 
     // 通知所有 bot 实例更新
     for (const bot of botManager.getAllBots()) {
+      if (wasSubsonicEnabled && (!subsonicEnabled || connectionChanged)) bot.invalidateSubsonicPlayback();
       if (hasIdle) bot.updateIdleTimeout(config.idleTimeoutMinutes);
       if (hasAutoPause) bot.updateAutoPause(config.autoPauseOnEmpty);
       if (hasVoiceDucking) bot.updateVoiceDucking(config.voiceDucking);

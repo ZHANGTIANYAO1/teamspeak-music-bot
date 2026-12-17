@@ -49,7 +49,7 @@ export function createAuthRouter(
     try {
       const platform = req.query.platform as string;
       if (platform === "subsonic") {
-        const status = subsonicProvider && (!config || isProviderEnabled(config, platform))
+        const status = subsonicProvider && config && isProviderEnabled(config, platform)
           ? await subsonicProvider.getAuthStatus()
           : { loggedIn: false };
         res.json({ platform, ...status });

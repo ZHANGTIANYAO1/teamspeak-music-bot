@@ -851,6 +851,22 @@
           </button>
         </div>
       </div>
+      <div v-if="enabledProviders.includes('subsonic')" class="setting-row">
+        <div class="setting-label">Subsonic 音质</div>
+        <div class="quality-options">
+          <button
+            v-for="q in subsonicQualityLevels"
+            :key="q.value"
+            class="quality-btn"
+            :class="{ active: subsonicQuality === q.value }"
+            :disabled="qualitySaving"
+            @click="setQuality(q.value, 'subsonic')"
+          >
+            <div class="quality-name">{{ q.label }}</div>
+            <div class="quality-desc">{{ q.desc }}</div>
+          </button>
+        </div>
+      </div>
       <div v-if="sharedQualitySources.some(providerOn)" class="setting-row">
         <div class="setting-label">
           <Icon icon="mdi:music-note-eighth" class="setting-icon" />
@@ -861,7 +877,7 @@
             v-for="q in qualityLevels"
             :key="q.value"
             class="quality-btn"
-            :class="{ active: currentQuality === q.value }"
+            :class="{ active: neteaseQuality === q.value }"
             :disabled="qualitySaving"
             @click="setQuality(q.value)"
           >
@@ -1451,10 +1467,9 @@ const kugouCookie = ref('');
 const commandPrefix = ref('!');
 
 // Audio quality
-const sharedQualitySources = ['netease', 'qq', 'kugou', 'bilibili', 'subsonic'];
+const sharedQualitySources = ['netease', 'qq', 'kugou', 'bilibili'];
 const neteaseQuality = ref('exhigh');
 const subsonicQuality = ref('direct');
-const currentQuality = computed(() => enabledProviders.value.includes('subsonic') ? subsonicQuality.value : neteaseQuality.value);
 const qualitySaving = ref(false);
 const qualityLevels = [
   { value: 'standard', label: '标准', desc: '128kbps MP3' },
@@ -1464,6 +1479,12 @@ const qualityLevels = [
   { value: 'hires', label: 'Hi-Res', desc: '高解析度' },
   { value: 'jymaster', label: '超清母带', desc: '最高质量' },
 ] as const;
+
+const subsonicQualityLevels = [
+  { value: 'direct', label: '默认', desc: '服务器默认' },
+  ...qualityLevels.slice(0, 4),
+  { value: 'hires', label: '原始流', desc: '不转码' },
+];
 
 // Jellyfin quality tiers (direct = untranscoded original; the rest are
 // server-side transcodes for low-bandwidth Jellyfin links).
@@ -1479,18 +1500,18 @@ async function loadQuality() {
   try {
     const res = await axios.get('/api/music/quality');
     neteaseQuality.value = res.data.netease || 'exhigh';
-    subsonicQuality.value = res.data.subsonic || 'direct';
+    subsonicQuality.value = res.data.subsonic === 'jymaster' ? 'hires' : res.data.subsonic || 'direct';
     jellyfinQuality.value = res.data.jellyfin || 'direct';
   } catch { /* ignore */ }
 }
 
-async function setQuality(q: string) {
+async function setQuality(q: string, platform?: 'subsonic') {
   if (qualitySaving.value) return;
   qualitySaving.value = true;
   try {
-    await axios.post('/api/music/quality', { quality: q });
-    neteaseQuality.value = q;
-    subsonicQuality.value = q;
+    await axios.post('/api/music/quality', { quality: q, platform });
+    if (platform === 'subsonic') subsonicQuality.value = q;
+    else neteaseQuality.value = q;
   } catch {
     store.notify('保存音质设置失败', 'error');
   } finally {

@@ -217,7 +217,7 @@ export const usePlayerStore = defineStore('player', {
     availableSources(): Source[] {
       const s: Source[] = [];
       if (this.authStatus.jellyfin) s.push('jellyfin');
-      if (this.authStatus.subsonic) s.push('subsonic');
+      if (this.enabledProviders.includes('subsonic') && this.authStatus.subsonic) s.push('subsonic');
       if (this.authStatus.netease) s.push('netease');
       if (this.authStatus.qq) s.push('qq');
       if (this.authStatus.kugou) s.push('kugou');
@@ -792,6 +792,11 @@ export const usePlayerStore = defineStore('player', {
       try {
         const res = await axios.get('/api/music/providers');
         this.enabledProviders = res.data.enabled ?? [];
+        if (!this.enabledProviders.includes('subsonic')) {
+          this.authStatus.subsonic = false;
+          this.userPlaylists.subsonic = [];
+          this.subsonicLatestAlbums = [];
+        }
         if (typeof res.data.default === 'string') this.defaultSource = res.data.default;
       } catch {
         // keep previous values (backend briefly unavailable)
