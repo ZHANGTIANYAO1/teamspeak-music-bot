@@ -60,7 +60,7 @@ it("flushes normalized finite HTTP audio on EOF, advances once and honors stop",
     expect(first).toMatchObject({ id: "one", outcome: "finished" });
     expect(first.playedMs).toBeGreaterThanOrEqual(1100);
     expect(next).toMatchObject({ id: "two", outcome: "playing" });
-    await bot.executeCommand({ name: "stop", args: "", rawArgs: "", flags: new Set() });
+    await bot.executeCommand({ name: "stop", args: "", rawArgs: [], flags: new Set() });
     expect(bot.getQueue()).toEqual([]);
     expect(bot.listening.recap().at(-1)?.outcome).toBe("stopped");
     expect(getSongUrl.mock.calls.map(([id]) => id)).toEqual(["one", "two"]);
