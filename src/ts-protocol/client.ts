@@ -122,6 +122,7 @@ export interface TS3VoiceSendFailure {
 export type TS3VoiceSendResult = "accepted" | "retrying" | "failed" | "unavailable";
 
 const VOICE_SEND_FAILURE_TIMEOUT_MS = 2_000;
+const ENCRYPTED_VOICE_OPTIONS = Object.freeze({ encrypted: true });
 const SAFE_SOCKET_ERROR_CODES = new Set([
   "ERR_SOCKET_DGRAM_NOT_RUNNING", "ERR_SOCKET_DGRAM_NOT_CONNECTED",
   "EPIPE", "ENOBUFS", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH",
@@ -190,6 +191,7 @@ export class TS3Client extends EventEmitter {
   private voiceFailureTimer: ReturnType<typeof setTimeout> | null = null;
   private voiceFailure: { code?: string; consecutiveFailures: number; startedAt: number } | null = null;
   private voiceEndpointResolver = new TrackingVoiceEndpointResolver();
+  private readonly encryptVoice = process.env.TEAMSPEAK_ENCRYPTED_VOICE === "1";
 
   constructor(private options: TS3ClientOptions, logger: Logger) {
     super();
@@ -330,6 +332,9 @@ export class TS3Client extends EventEmitter {
     sdkClient = this.options.sdkClientFactory
       ? this.options.sdkClientFactory(this.identity, addr, this.options.nickname, sdkOptions)
       : new TS3FullClient(this.identity, addr, this.options.nickname, sdkOptions);
+    if (this.encryptVoice && (sdkClient as { supportsEncryptedVoice?: boolean }).supportsEncryptedVoice !== true) {
+      throw new Error("TeamSpeak encrypted voice requires the SDK patch. Run npm run enable:encrypted-voice.");
+    }
     this.client = sdkClient;
 
     sdkClient.on("textMessage", (msg: TextMessageEvent) => {
@@ -595,7 +600,8 @@ export class TS3Client extends EventEmitter {
     const client = this.client;
     if (!client || this.disconnecting) return "unavailable";
     try {
-      client.sendVoice(opusFrame, Codec.OpusMusic);
+      if (this.encryptVoice) client.sendVoice(opusFrame, Codec.OpusMusic, ENCRYPTED_VOICE_OPTIONS);
+      else client.sendVoice(opusFrame, Codec.OpusMusic);
     } catch (err) {
       if (this.voiceFailure) {
         this.voiceFailure.consecutiveFailures++;

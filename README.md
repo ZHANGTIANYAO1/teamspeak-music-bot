@@ -195,6 +195,13 @@ bash scripts/setup.sh
 npm start
 ```
 
+### 频道语音加密
+
+如果 TeamSpeak 服务器强制启用语音加密，或服务器按频道设置且机器人的目标频道启用了语音加密，请设置 `TEAMSPEAK_ENCRYPTED_VOICE=1` 并重启。此选项对同一进程中的所有机器人生效，切换频道后也继续发送加密语音。请确认这些机器人使用的服务器和频道均支持该模式。
+
+- **Docker**：镜像已包含加密语音支持。在 Compose 的 `services.tsmusicbot.environment` 列表中添加 `- TEAMSPEAK_ENCRYPTED_VOICE=1`，然后执行 `docker compose up -d`。
+- **源码安装**：安装依赖后，在项目根目录运行 `npm run enable:encrypted-voice`。随后在启动环境中设置变量。Linux 或 macOS 可运行 `TEAMSPEAK_ENCRYPTED_VOICE=1 npm start`。PowerShell 可先运行 `$env:TEAMSPEAK_ENCRYPTED_VOICE = "1"`，再运行 `npm start`。重新安装依赖后需再次运行补丁命令。
+
 ## 更新升级
 
 > **⚠️ 从使用 `@honeybbq/teamspeak-client 0.1.x` 的旧版本升级时的重要变更**

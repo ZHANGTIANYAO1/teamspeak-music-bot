@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Codec } from "@honeybbq/teamspeak";
 import { Resolver, type Client as SDKClient, type ClientOptions as SDKClientOptions, type ResolvedAddr } from "@honeybbq/teamspeak/client";
 import { TS3Client, type TS3VoiceSendFailure } from "./client.js";
 import type { TrackingVoiceEndpointResolver } from "./voice-endpoint.js";
@@ -8,6 +9,7 @@ import type { Logger } from "../logger.js";
 class FakeSdkClient extends EventEmitter {
   clientID = 0;
   channelID = 1n;
+  supportsEncryptedVoice = false;
   uid = "fake-uid";
   readonly addr: string;
   readonly options: SDKClientOptions;
@@ -30,7 +32,7 @@ class FakeSdkClient extends EventEmitter {
     return [];
   }
 
-  sendVoice(_data: Uint8Array, _codec: number): void {}
+  sendVoice(_data: Uint8Array, _codec: number, _options?: { encrypted: boolean }): void {}
 
   emitDisconnected(error?: Error): void {
     this.emit("disconnected", { error, willReconnect: false });
@@ -69,6 +71,7 @@ describe("TS3Client voice send failure lifecycle", () => {
     vi.useFakeTimers();
     records = [];
     onCreateSdk = undefined;
+    vi.stubEnv("TEAMSPEAK_ENCRYPTED_VOICE", undefined);
     const capture = (level: string) => (...args: unknown[]) => records.push({ level, args });
     logger = { info: capture("info"), warn: capture("warn"), error: capture("error"), debug() {} } as unknown as Logger;
     client = createClient();
@@ -80,7 +83,43 @@ describe("TS3Client voice send failure lifecycle", () => {
     client.disconnect();
     await vi.advanceTimersByTimeAsync(0);
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
+  });
+
+  it("uses the stock SDK call when encrypted voice is disabled", () => {
+    const send = vi.spyOn(sdk, "sendVoice");
+    const frame = Buffer.from([1]);
+    expect(client.sendVoiceData(frame)).toBe("accepted");
+    expect(send).toHaveBeenCalledExactlyOnceWith(frame, Codec.OpusMusic);
+  });
+
+  it.each(["ts3", "ts6"] as const)("uses the patched SDK encryption option for %s after channel moves", async protocol => {
+    client.disconnect();
+    vi.stubEnv("TEAMSPEAK_ENCRYPTED_VOICE", "1");
+    onCreateSdk = fake => { fake.supportsEncryptedVoice = true; sdk = fake; };
+    client = createClient({ serverProtocol: protocol });
+    await client.connect();
+    const send = vi.spyOn(sdk, "sendVoice");
+    const frame = Buffer.from([1]);
+    expect(client.sendVoiceData(frame)).toBe("accepted");
+    sdk.channelID = 7n;
+    expect(client.sendVoiceData(frame)).toBe("accepted");
+    expect(send.mock.calls).toEqual([
+      [frame, Codec.OpusMusic, { encrypted: true }],
+      [frame, Codec.OpusMusic, { encrypted: true }],
+    ]);
+  });
+
+  it("rejects opt-in with an unpatched SDK before connecting", async () => {
+    client.disconnect();
+    vi.stubEnv("TEAMSPEAK_ENCRYPTED_VOICE", "1");
+    const connect = vi.fn(async () => {});
+    onCreateSdk = fake => { fake.connect = connect; };
+    client = createClient();
+    await expect(client.connect()).rejects.toThrow("TeamSpeak encrypted voice requires the SDK patch");
+    expect(connect).not.toHaveBeenCalled();
+    expect(client.sendVoiceData(Buffer.from([1]))).toBe("unavailable");
   });
 
   it.each([false, true])("reports a sanitized first failure after earlier accepted send=%s without throwing", (acceptedFirst) => {
