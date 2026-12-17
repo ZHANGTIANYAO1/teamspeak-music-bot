@@ -7,6 +7,7 @@ import type { BotDatabase } from "../../data/database.js";
 import type { BotConfig } from "../../data/config.js";
 import type { MusicProvider, Song, ArtistSongPage, PlayFailure } from "../../music/provider.js";
 import { musicRequestError } from "../../music/request-error.js";
+import { subsonicQueueSong } from "../../music/subsonic.js";
 import type { Logger } from "../../logger.js";
 import { parseCommand } from "../../bot/commands.js";
 import { requireBotAccess } from "../middleware/requirePermission.js";
@@ -71,6 +72,7 @@ export function createPlayerRouter(
   config?: Partial<Pick<BotConfig, "perUserMusicAccounts" | "enabledProviders">>,
 ): Router {
   const router = Router();
+  const queueSong = (song: Song) => song?.platform === "subsonic" ? subsonicQueueSong(song) : song;
 
   /** Platform names the bot resolves as-is; anything else means NetEase. */
   const PASSTHROUGH = new Set(["bilibili", "qq", "youtube", "local", "kugou", "jellyfin", "subsonic"]);
@@ -536,7 +538,7 @@ export function createPlayerRouter(
   router.post("/:botId/play-song", authorize({ capability: "player.control" }), async (req, res) => {
     try {
       const bot: BotInstance = (req as any).bot;
-      const { song } = req.body;
+      const song = queueSong(req.body.song);
       if (!song || !song.id || !song.platform) {
         res.status(400).json({ error: "song object with id and platform is required" });
         return;
@@ -567,7 +569,7 @@ export function createPlayerRouter(
   router.post("/:botId/play-next-song", authorize({ capability: "player.control", guestFlag: "playNext" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
-      const { song } = req.body;
+      const song = queueSong(req.body.song);
       if (!song || !song.id || !song.platform) {
         res.status(400).json({ error: "song object with id and platform is required" });
         return;
@@ -613,7 +615,7 @@ export function createPlayerRouter(
   router.post("/:botId/play-now-song", authorize({ capability: "player.control", guestFlag: "playNow" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
-      const { song } = req.body;
+      const song = queueSong(req.body.song);
       if (!song || !song.id || !song.platform) {
         res.status(400).json({ error: "song object with id and platform is required" });
         return;
@@ -644,7 +646,7 @@ export function createPlayerRouter(
   router.post("/:botId/add-song", authorize({ capability: "player.queue", guestFlag: "addToQueue" }), async (req, res) => {
     try {
       const bot: BotInstance = (req as any).bot;
-      const { song } = req.body;
+      const song = queueSong(req.body.song);
       if (!song || !song.id || !song.platform) {
         res.status(400).json({ error: "song object with id and platform is required" });
         return;

@@ -176,6 +176,8 @@ interface BotStatus {
 
 启用状态与 Jellyfin 一样由 `enabledProviders` 控制（`subsonic` 对象本身没有 `enabled` 字段）。启用前会校验服务器地址、用户名和密码齐全。保存或测试时，服务器地址和用户名保持一致即可留空密码以沿用原密码。
 
+Subsonic 默认关闭。只有具备 `bot.manage` 权限的用户能读取连接配置，响应中只包含 `serverUrl`、`username` 和 `hasPassword`。关闭音源或更换连接时，当前的 Subsonic 播放会停止，队列保留。
+
 ### PUT /api/bot/:id/avatar
 
 请求体 `{ "dataUrl": "data:image/png;base64,…" }`(png/jpeg/webp,≤200KB),返回 `{ "path": "avatars/xx.png" }`。

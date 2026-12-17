@@ -754,6 +754,8 @@ pip install -U yt-dlp
 
 也可以在 `data/config.json` 的 `subsonic` 中填写 `serverUrl`、`username` 和 `password`，把 `subsonic` 加入 `enabledProviders` 后重启。所有机器人共用同一连接。
 
+仅保存连接信息不会启用音源。关闭音源或更换连接会停止正在播放的 Subsonic 曲目，保留队列。可在「播放与音质」单独选择 Subsonic 的音质。建议使用 HTTPS 和独立的音乐库账号，限制对配置文件和主机进程列表的访问，FFmpeg 的串流地址包含临时生成的认证参数。
+
 TeamSpeak 的 `!search`、`!play`、`!playlist` 和 `!album` 支持用 `-u` 选择 Subsonic。已知曲目、歌单或专辑 ID 时，可以用 `id:<ID>` 指定。使用反向代理时需保留 HTTP Range 请求，以支持串流定位与续播。 [OpenSubsonic API](https://opensubsonic.netlify.app/)
 
 ## Spotify 音源（实验性）

@@ -34,7 +34,7 @@ it("rejects disabled Subsonic before dispatching commands, resolving or mutating
   const platform = "subsonic";
   const body = { platform, query: "music", playlistId: "1", albumId: "2", artistId: "3", song: { ...song("4"), platform } };
   for (const route of ["play", "add", "fm", "playlist", "play-playlist", "play-album", "play-artist",
-                       "play-song", "play-next-song", "play-now-song", "add-song"]) {
+                       "play-song", "play-next-song", "play-now-song", "add-song", "add-by-id"]) {
     await request(app).post("/api/player/b/" + route).send(body).expect(403);
   }
   for (const method of Object.values(bot)) expect(method).not.toHaveBeenCalled();
@@ -297,6 +297,26 @@ it("reports a failed restart while the existing track is still playing", async (
 
   const response = await request(app).post("/api/player/b/play-song").send({ song: song("playing") });
   expect(response.body).toEqual({ ok: false, message: expect.stringContaining("当前曲目继续播放") });
+});
+
+it("keeps authenticated Subsonic links and headers out of the shared queue", async () => {
+  const queue = new PlayQueue();
+  const bot = {
+    getQueueManager: () => queue,
+    getPlayer: () => ({ getState: () => "playing" }),
+    runExclusive: (work: () => Promise<unknown>) => work(),
+    emit: vi.fn(),
+  };
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { (req as any).user = { role: "admin" }; next(); });
+  app.use("/api/player", createPlayerRouter({ getBot: () => bot } as any, { error: vi.fn() } as any,
+    undefined, undefined, undefined, undefined, { enabledProviders: ["subsonic"] }));
+  const track = { ...song("id"), platform: "subsonic", url: "https://music.example/stream?t=private",
+    httpHeaders: { token: "private" }, coverUrl: "/api/music/subsonic/cover?id=cover&u=private" };
+  await request(app).post("/api/player/b/add-song").send({ song: track }).expect(200);
+  expect(queue.current() ?? queue.list()[0]).toMatchObject({ id: "id", coverUrl: "/api/music/subsonic/cover?id=cover" });
+  expect(JSON.stringify(queue.list())).not.toContain("private");
 });
 
 it("tries the newly appended track when idle and reports a failed URL lookup", async () => {

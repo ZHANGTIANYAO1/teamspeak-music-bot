@@ -1652,6 +1652,15 @@ function applySubsonicConfig(config?: { serverUrl: string; username: string; has
   subsonicLoadFailed.value = false;
 }
 
+function refreshLibrarySources() {
+  // Settings returns only gateable sources. Keep the two independent switches
+  // and reflect a successful save even if the next /providers request fails.
+  const separate = store.enabledProviders.filter(p => p === 'local' || p === 'spotify');
+  store.setProviders([...enabledProviders.value, ...separate], defaultPlatformForm.value);
+  store.lastFetchTime = 0;
+  return store.fetchProviders();
+}
+
 async function submitSubsonic(action: 'test' | 'save') {
   subsonicBusy.value = action;
   subsonicMessage.value = null;
@@ -1674,8 +1683,7 @@ async function submitSubsonic(action: 'test' | 'save') {
     enabledProvidersLoaded.value = true;
     applySubsonicConfig(data.subsonic, Array.isArray(data.enabledProviders) && data.enabledProviders.includes('subsonic'));
     defaultPlatformForm.value = data.defaultPlatform ?? '';
-    store.lastFetchTime = 0;
-    await store.fetchProviders();
+    await refreshLibrarySources();
     subsonicMessage.value = { tone: 'ok', text: '已保存' };
   } catch (err: any) {
     subsonicMessage.value = { tone: 'warn', text: err?.response?.data?.error ?? 'Subsonic 请求失败' };
@@ -1715,14 +1723,13 @@ async function saveJellyfin() {
       enabledProviders.value = res.data.enabledProviders;
       jellyfinEnabledForm.value = res.data.enabledProviders.includes('jellyfin');
       enabledProvidersLoaded.value = true;
-      // Search bar / home sections / FM cards react without a reload.
-      store.fetchProviders();
     }
     // Disabling a source can clear a default that pointed at it (backend
     // reconciles enabledProviders → defaultPlatform); keep the select in sync.
     if (res.data && 'defaultPlatform' in res.data) {
       defaultPlatformForm.value = res.data.defaultPlatform ?? '';
     }
+    if (Array.isArray(res.data?.enabledProviders)) void refreshLibrarySources();
     jellyfinMessageTone.value = 'ok';
     jellyfinMessage.value = '已保存';
     await checkAuthStatus();

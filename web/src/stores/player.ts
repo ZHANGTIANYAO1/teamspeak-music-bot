@@ -787,17 +787,24 @@ export const usePlayerStore = defineStore('player', {
       }
     },
 
+    setProviders(enabled: string[], preferred?: string | null) {
+      this.enabledProviders = enabled;
+      if (!enabled.includes('subsonic')) {
+        this.authStatus.subsonic = false;
+        this.userPlaylists.subsonic = [];
+        this.subsonicLatestAlbums = [];
+      }
+      if (preferred) this.defaultSource = preferred;
+      else if (!enabled.includes(this.defaultSource)) this.defaultSource = enabled[0] ?? 'netease';
+    },
+
     /** Load the server-side source gate (enabledProviders + default). */
     async fetchProviders() {
+      const previous = this.enabledProviders;
       try {
         const res = await axios.get('/api/music/providers');
-        this.enabledProviders = res.data.enabled ?? [];
-        if (!this.enabledProviders.includes('subsonic')) {
-          this.authStatus.subsonic = false;
-          this.userPlaylists.subsonic = [];
-          this.subsonicLatestAlbums = [];
-        }
-        if (typeof res.data.default === 'string') this.defaultSource = res.data.default;
+        // A settings save may have superseded this request.
+        if (previous === this.enabledProviders) this.setProviders(res.data.enabled ?? [], res.data.default);
       } catch {
         // keep previous values (backend briefly unavailable)
       }

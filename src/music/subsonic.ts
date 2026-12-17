@@ -123,21 +123,42 @@ function absoluteHttpUrl(value?: string): URL | null {
 }
 
 function hasUrlAuthentication(url: URL): boolean {
-  const params = url.searchParams;
-  return !!(url.username || url.password || params.has("p") || params.has("apiKey") ||
-    (params.has("t") && (params.has("s") || params.has("u"))));
+  if (url.username || url.password) return true;
+  for (const name of url.searchParams.keys()) {
+    if (/^(?:p|password|api[_-]?key|token|access_token|auth|authorization)$/i.test(name)) return true;
+  }
+  return url.searchParams.has("t") && (url.searchParams.has("s") || url.searchParams.has("u"));
+}
+
+// Do not accept stream URLs or arbitrary headers from queue clients. The
+// provider resolves authenticated playback locally when this entry starts.
+export function subsonicQueueSong(song: Song): Song {
+  const { id, name, artist, album, platform, duration } = song;
+  let coverUrl = "";
+  if (typeof song.coverUrl === "string") {
+    if (song.coverUrl.startsWith(`${COVER_PATH}?`)) {
+      const key = new URLSearchParams(song.coverUrl.slice(COVER_PATH.length)).get("id");
+      if (key && isCoverId(key)) coverUrl = `${COVER_PATH}?${new URLSearchParams({ id: key })}`;
+    } else {
+      const url = absoluteHttpUrl(song.coverUrl);
+      if (url && !hasUrlAuthentication(url)) coverUrl = url.href;
+    }
+  }
+  return { id, name, artist, album, platform, duration, coverUrl };
 }
 
 function isForbiddenAddress(address: string): boolean {
   const version = isIP(address);
   if (version === 4) {
     const [a, b] = address.split(".").map(Number);
-    return a === 0 || a === 127 || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) || a >= 224;
   }
   if (version === 6) {
     const v6 = address.toLowerCase();
     if (v6.startsWith("::ffff:")) return isForbiddenAddress(v6.slice(7));
-    return v6 === "::" || v6 === "::1" || /^fe[89ab]/.test(v6) || v6.startsWith("ff");
+    return v6.startsWith("::") || /^f[cdef]/.test(v6);
   }
   return true;
 }

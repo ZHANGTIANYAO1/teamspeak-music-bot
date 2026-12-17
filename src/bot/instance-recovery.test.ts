@@ -125,6 +125,25 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe("finite music CDN recovery", () => {
+  it("does not expose -u or allow a stale search or saved entry until explicitly enabled", async () => {
+    const { bot, song } = makeSubsonicBot();
+    bot.subsonicProvider.getSongUrl = bot.provider.getSongUrl;
+    bot.getProviderFor = BotInstance.prototype.getProviderFor;
+    bot.config.commandPrefix = "!";
+    bot.config.spotify = { enabled: false };
+    bot.config.enabledProviders = ["netease"];
+    expect(bot.cmdHelp()).not.toContain("-u=subsonic");
+    expect(() => bot.getProvider(new Set(["u"]))).toThrow(/未启用/);
+    expect(await bot.resolveAndPlay(song)).toBe(false);
+    expect(bot.subsonicProvider.getSongUrl).not.toHaveBeenCalled();
+    bot.config.enabledProviders.push("subsonic");
+    expect(bot.getProvider(new Set(["u"]))).toBe(bot.subsonicProvider);
+    expect(bot.cmdHelp()).toContain("-u=subsonic");
+    bot.lastSearchResults = [song];
+    bot.invalidateSubsonicPlayback();
+    expect(bot.lastSearchResults).toEqual([]);
+  });
+
   it("stops a disabled Subsonic stream without dropping the queue or reporting more plays", async () => {
     const { bot, song, start, sendFrames, report } = makeSubsonicBot();
     await start();
