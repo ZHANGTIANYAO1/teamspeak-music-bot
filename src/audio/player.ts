@@ -103,8 +103,13 @@ export function buildFfmpegArgs(url: string, seekSeconds: number, httpHeaders?: 
       domain => httpHostname === domain || httpHostname.endsWith(`.${domain}`),
     );
 
-  if (isHttp && httpHeaders) {
-    args.push("-user_agent", httpHeaders.userAgent, "-headers", `Accept: ${httpHeaders.accept}\r\n`);
+  // Provider-supplied headers are used for finite Subsonic HTTP files.
+  const finiteProviderStream = isHttp && httpHeaders !== undefined;
+  if (finiteProviderStream) {
+    args.push(
+      "-protocol_whitelist", "http,https,tcp,tls,httpproxy",
+      "-user_agent", httpHeaders.userAgent, "-headers", `Accept: ${httpHeaders.accept}\r\n`,
+    );
   } else if (isBilibili) {
     args.push(
       "-headers",
@@ -118,17 +123,16 @@ export function buildFfmpegArgs(url: string, seekSeconds: number, httpHeaders?: 
   }
 
   if (isHttp) {
+    args.push("-reconnect", "1");
+    if (!finiteProviderStream) {
+      // Some CDNs close the connection before the song is over (#89).
+      // For finite library files, a real EOF must reach the player promptly.
+      args.push("-reconnect_at_eof", "1", "-reconnect_streamed", "1");
+    }
     args.push(
-      "-reconnect", "1",
-      // Long B站 streams sit on a CDN whose session/token can close the
-      // connection mid-file (premature EOF). Without this, FFmpeg treats that
-      // EOF as end-of-input and stops ~partway through (see #89); with it, it
-      // re-issues a Range request from the current offset to finish the stream.
-      "-reconnect_at_eof", "1",
-      "-reconnect_streamed", "1",
       "-reconnect_delay_max", "30",
       "-reconnect_on_network_error", "1",
-      "-reconnect_on_http_error", "4xx,5xx",
+      "-reconnect_on_http_error", finiteProviderStream ? "5xx" : "4xx,5xx",
     );
   }
   // B站's CDN serves Range requests, so seek input-side: FFmpeg jumps straight

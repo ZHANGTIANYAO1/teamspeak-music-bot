@@ -32,6 +32,16 @@ describe("buildFfmpegArgs", () => {
     expect(args.indexOf("-headers")).toBeLessThan(args.indexOf("-i"));
   });
 
+  it("keeps normal EOF and limits input protocols for finite provider HTTP streams", () => {
+    const args = buildFfmpegArgs("https://music.example.com/rest/stream.view", 0, {
+      userAgent: "tsmusicbot/1.0", accept: "application/json, */*",
+    });
+    expect(args).not.toContain("-reconnect_at_eof");
+    expect(args).not.toContain("-reconnect_streamed");
+    expect(args[args.indexOf("-reconnect_on_http_error") + 1]).toBe("5xx");
+    expect(args[args.indexOf("-protocol_whitelist") + 1]).toBe("http,https,tcp,tls,httpproxy");
+  });
+
   it("includes browser User-Agent and Referer for Netease CDN URLs", () => {
     const url = "http://m701.music.126.net/some/path/song.mp3?vuutv=abc";
     const args = buildFfmpegArgs(url, 0);
