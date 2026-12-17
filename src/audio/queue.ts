@@ -461,24 +461,33 @@ export class PlayQueue {
    * Replace the queue contents from a snapshot. Rebuilds the derived
    * playedIndices/history/forwardStack to a clean, consistent state for the
    * restored index (an out-of-range index degrades to -1 = "nothing current").
+   * Automatically chosen tracks are transient. If one was active, leave
+   * playback idle and retain the position before the next manual request.
    */
-  restore(s: QueueSnapshot): void {
+  restore(s: QueueSnapshot): boolean {
     this.mutation++;
-    this.songs = s.songs.map(({ queueRequesterKey: key, queuePriority: next, queueAutoplay: automatic, ...song }) => {
+    const original = s.songs[s.currentIndex];
+    const wasAutoplay = original?.queueAutoplay === true;
+    const manualBeforeCurrent = original
+      ? s.songs.slice(0, s.currentIndex).filter(song => song.queueAutoplay !== true).length
+      : 0;
+    this.songs = s.songs.filter(song => song.queueAutoplay !== true).map(({ queueRequesterKey: key, queuePriority: next, ...song }) => {
       const queued = withQueueRequester(song, undefined,
         typeof key === "string" && /^[0-9a-f]{64}$/.test(key) ? key : undefined);
       if (next === true) Object.defineProperty(queued, priority, { value: true, configurable: true });
-      if (automatic === true) Object.defineProperty(queued, autoplay, { value: true, configurable: true });
       return queued;
     });
     this.mode = s.mode;
-    this.currentIndex =
-      s.currentIndex >= 0 && s.currentIndex < this.songs.length ? s.currentIndex : -1;
+    this.currentIndex = original ? manualBeforeCurrent - Number(wasAutoplay) : -1;
     this.playedIndices = new Set(this.currentIndex >= 0 ? [this.currentIndex] : []);
+    if (wasAutoplay) {
+      for (let i = 0; i < this.currentIndex; i++) this.playedIndices.add(i);
+    }
     this.history = [];
     this.forwardStack = this.mode === PlayMode.Random || this.mode === PlayMode.RandomLoop
       ? this.songs.flatMap((song, index) => song[priority] ? [index] : []).reverse()
       : [];
     this.rebalance();
+    return !wasAutoplay;
   }
 }

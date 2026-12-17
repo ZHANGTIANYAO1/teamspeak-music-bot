@@ -7,10 +7,15 @@
 参考[源码安装](INSTALL.md#source)安装根目录和 `web/` 的依赖后，在仓库根目录执行以下命令。
 
 ```bash
+node scripts/check-docs.mjs
 npm run check:native
 npm test
 npm run build
 ```
+
+### PR 自动检查
+
+提交到 `main` 的 PR 会先检查本地文档链接、截图路径和标题锚点。包含代码的改动在 Node.js 22 与 24 上独立安装依赖，检查原生模块，运行自动化测试、前后端类型检查和构建，并验证默认与可选加密语音发送。检查流程不需要真实音乐账号或发布凭据。
 
 ## 参与贡献
 

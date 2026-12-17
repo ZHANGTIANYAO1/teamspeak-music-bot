@@ -1,9 +1,35 @@
 import { it, expect, vi, afterEach } from "vitest";
 import { ListeningSession } from "./listening.js";
+import { BotInstance } from "./instance.js";
 import { createOpusEncoder } from "../audio/encoder.js";
 
 const song = { name: "Echo", id: "1", album: "", platform: "qq" as const, artist: "Sol", duration: 1, coverUrl: "" };
 afterEach(() => { vi.useRealTimers(); });
+
+it("stops a tone on channel change and never sends during lookup", async () => {
+  vi.useFakeTimers();
+  const listening = new ListeningSession();
+  let channel = 12n;
+  const sendVoiceData = vi.fn(() => "accepted");
+  const bot = Object.assign(Object.create(BotInstance.prototype), {
+    connected: true, listening, player: { getState: () => "idle" },
+    tsClient: { getChannelId: () => channel, sendVoiceData },
+  }) as BotInstance;
+  const test = bot.testTone();
+  channel = 44n;
+  await vi.runAllTimersAsync();
+  expect(await test).toBe("interrupted");
+  expect(sendVoiceData).toHaveBeenCalledTimes(1);
+  listening.sourceResult("qq", "resolving");
+  expect(await bot.testTone()).toBe("busy");
+  listening.finish("stopped");
+  expect(listening.snapshot().source.status).toBe("unchecked");
+  const next = bot.testTone();
+  listening.sourceResult("qq", "resolving");
+  await vi.runAllTimersAsync();
+  expect(await next).toBe("interrupted");
+  expect(sendVoiceData).toHaveBeenCalledTimes(2);
+});
 
 it("records only actual accepted music, preserving repeats, outcomes and elapsed time", () => {
   const s = new ListeningSession();

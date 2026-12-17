@@ -135,6 +135,8 @@ describe("shared saved queue autoplay", () => {
     bot.sweepLocalAudio = vi.fn();
     bot.player.resetFailures = vi.fn();
     bot.profileManager.onSongChange = vi.fn(async () => {});
+    bot.voiceServerScope = { host: "localhost", voicePort: 9987 };
+    bot.tsClient.getClientsInChannel.mockResolvedValue([{ id: 1, type: 0 }, { id: 2, type: 0 }]);
     const { url: _, ...song } = bot.queue.current();
     const station = {
       ownerId: SHARED_QUEUE_OWNER, updatedAt: "now",
@@ -175,6 +177,19 @@ describe("shared saved queue autoplay", () => {
     ended("clean-eof");
     await flush();
     expect(bot.queue.current()?.id).toBe("first");
+  });
+
+  it("does not count ServerQuery clients or other managed bots as listeners", async () => {
+    const { bot, ended } = fixture();
+    bot.managedVoiceClients.register(bot.voiceServerScope, 2, Symbol());
+    bot.managedVoiceClients.register({ host: "other-endpoint", voicePort: 9987 }, 4, Symbol(), "managed-uid");
+    bot.tsClient.getClientsInChannel.mockResolvedValue([
+      { id: 1, type: 0 }, { id: 2, type: 0 }, { id: 3, type: 1 }, { id: 4, type: 0, uid: "managed-uid" },
+    ]);
+    ended("clean-eof");
+    await flush();
+    expect(bot.provider.getSongUrl).not.toHaveBeenCalled();
+    expect(bot.player.play).not.toHaveBeenCalled();
   });
 
   it.each(["skip", "unclean", "early", "empty", "unknown-occupancy", "disabled", "private"])(
@@ -251,6 +266,55 @@ describe("shared saved queue autoplay", () => {
       if (action === "manual") expect(bot.queue.current()?.id).toBe("manual");
     },
   );
+
+  it.each(["listener leaves", "listener moves", "bot moves", "bot disconnects", "another listener stays"])(
+    "validates the live audience during an automatic lookup when %s", async action => {
+      const { bot, ended } = fixture();
+      const url = deferred<{ url: string }>();
+      bot.provider.getSongUrl.mockReturnValueOnce(url.promise);
+      const roster = [{ id: 1, type: 0 }, { id: 2, type: 0 }];
+      if (action === "another listener stays") roster.push({ id: 3, type: 0 });
+      bot.tsClient.getClientsInChannel.mockResolvedValue(roster);
+      ended("clean-eof");
+      await flush();
+      expect(bot.provider.getSongUrl).toHaveBeenCalledTimes(1);
+
+      if (action === "bot moves") bot.tsClient.emit("clientMoved", { id: 1, targetChannelID: 4n });
+      else if (action === "listener moves") bot.tsClient.emit("clientMoved", { id: 2, fromChannelID: 3n, targetChannelID: 4n });
+      else if (action === "bot disconnects") bot.tsClient.emit("disconnected");
+      else bot.tsClient.emit("clientLeave", { id: 2, fromChannelID: 3n });
+      url.resolve({ url: "https://cdn.test/autoplay.mp3" });
+      await flush();
+      expect(bot.player.play).toHaveBeenCalledTimes(action === "another listener stays" ? 1 : 0);
+    },
+  );
+
+  it("discards a stale initial roster when the listener leaves before it returns", async () => {
+    const { bot, ended } = fixture();
+    const audience = deferred<{ id: number; type: number }[]>();
+    bot.tsClient.getClientsInChannel.mockReturnValueOnce(audience.promise);
+    ended("clean-eof");
+    await flush();
+    bot.tsClient.emit("clientLeave", { id: 2, fromChannelID: 3n });
+    audience.resolve([{ id: 1, type: 0 }, { id: 2, type: 0 }]);
+    await flush();
+    expect(bot.provider.getSongUrl).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 2])("does not resume a saved automatic track with playlist setting %s", async autoplayQueueId => {
+    const { bot, song } = fixture();
+    bot.roomSettings.autoplayQueueId = autoplayQueueId;
+    bot.queue.playAutoplay({ ...song, id: "auto" });
+    bot.queue.add({ ...song, id: "manual-next" });
+    const snapshot = bot.queue.snapshot();
+    bot.queue.clear();
+    bot.tsClient.getClientsInChannel.mockResolvedValue([{ id: 1, type: 0 }]);
+    bot.database.getQueueState = vi.fn(() => ({ ...snapshot, isFmMode: false }));
+    await BotInstance.prototype["restoreQueueFromSnapshot"].call(bot);
+    expect(bot.provider.getSongUrl).not.toHaveBeenCalled();
+    expect(bot.queue.list().map((track: { id: string }) => track.id)).toEqual(["music", "manual-next"]);
+    expect(bot.queue.next()?.id).toBe("manual-next");
+  });
 });
 
 describe("finite music CDN recovery", () => {

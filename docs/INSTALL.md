@@ -94,18 +94,18 @@ ports:
 
 ### 无法访问 GHCR 时部署
 
-**离线导入发布镜像。** 在能访问 GHCR 的机器上拉取项目官方发布镜像并导出。下面以 `1.17.0` 和 `linux/amd64` 为例，请选择所需发布版本以及部署服务器的架构（`linux/amd64` 或 `linux/arm64`）。Git 发布标签带 `v`，镜像标签不带 `v`。
+**离线导入发布镜像。** 在能访问 GHCR 的机器上拉取项目官方发布镜像并导出。下面以 `1.18.0` 和 `linux/amd64` 为例，请选择所需发布版本以及部署服务器的架构（`linux/amd64` 或 `linux/arm64`）。Git 发布标签带 `v`，镜像标签不带 `v`。
 
 ```bash
-image=ghcr.io/zhangtianyao1/teamspeak-music-bot:1.17.0
+image=ghcr.io/zhangtianyao1/teamspeak-music-bot:1.18.0
 docker pull --platform linux/amd64 "$image"
-docker image save -o tsmusicbot-1.17.0.tar "$image"
+docker image save -o tsmusicbot-1.18.0.tar "$image"
 ```
 
 将归档和同版本的 `scripts/docker/docker-compose.yml` 复制到部署服务器。在 Compose 文件中把 `image:` 改为上面导入的完整镜像名和标签，然后在该文件所在目录运行：
 
 ```bash
-docker image load -i tsmusicbot-1.17.0.tar
+docker image load -i tsmusicbot-1.18.0.tar
 docker compose config --images
 docker compose up -d --pull never
 ```

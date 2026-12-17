@@ -131,6 +131,36 @@ interface BotStatus {
 | GET | `/api/bot/:id/config` | `bot.manage` + 机器人访问 | 保存的连接配置(不含 identity/TS6 key) |
 | GET / PUT / DELETE | `/api/bot/:id/avatar` | `bot.manage` + 机器人访问 | 自定义头像 |
 
+### 房间播放工具
+
+以下路径均以 `/api/bot/:id/room` 开头，并校验该机器人的访问范围。
+
+| 请求 | 权限 | 用途 |
+| --- | --- | --- |
+| GET 或 PUT 根路径 | `bot.manage` | 读取设置与可选共享清单。写入时提交完整对象 `{ "fairQueue": false, "loudnessNormalization": false, "autoplayQueueId": null }`。自动续播只接受有效共享清单的数字 ID 或 `null`。 |
+| GET `/diagnostics` | 管理员 | 获取版本、检查时间、播放状态、最近取流结果、FFmpeg 和近 10 秒语音帧计数。 |
+| POST `/test-tone` | 管理员 | 传 `{ "confirmed": true }`。空闲时发送测试音，返回 `{ "result": "sent" }`。忙碌、中断或发送失败返回 409。 |
+| GET `/recap` | 有权访问该机器人 | `entries` 按开播时间排列。结果为 `playing`、`finished`、`skipped`、`stopped` 或 `failed`。 |
+| GET `/smart` | 非游客 | 返回本人的 `rules`、可用的共享清单 `shared` 和 Subsonic 开关 `subsonic`。 |
+| PUT `/smart` | 非游客 | 提交 `{ name, rule }`。同名更新，每人每台机器人最多 30 份。 |
+| DELETE `/smart/:ruleId` | 非游客 | 删除本人在该房间保存的规则。 |
+| POST `/smart/preview` | 非游客 | 提交 `{ rule }`，返回 `{ songs }`。不改变播放状态。 |
+
+规则示例
+
+```json
+{
+  "from": "history",
+  "playlistId": "",
+  "platform": "",
+  "artist": "",
+  "excludeHours": 24,
+  "limit": 20
+}
+```
+
+`from` 可选 `history`、`shared` 或 `subsonic`。后两者需要字符串形式的 `playlistId`。空平台或歌手表示不限，`excludeHours` 可选 0、24、168、720，`limit` 取 1–50。
+
 ### GET /api/bot
 
 ```json
@@ -247,7 +277,7 @@ ProfileConfig:`{ avatarEnabled, descriptionEnabled, nicknameEnabled, awayStatusE
 | 方法 | 路径 | 参数 | 返回 |
 |------|------|------|------|
 | GET | `/search` | `q`(必填)、`platform`、`limit`(默认 20)、`offset`(默认 0) | `{ songs, albums, playlists }` |
-| GET | `/search/all` | `q`(必填)、`limit` | 各音源合并的 `{ songs, albums, playlists }`(不含 spotify) |
+| GET | `/search/all` | `q` 必填，`limit` 可选，单独重试可传 `sources=qq,bilibili` | 保留 `songs`、`albums`、`playlists`、`artists`，增加 `sources` 数组。每项含 `platform`、`status`（`success`、`error` 或 `timeout`）、`elapsedMs` 和分类结果数 `counts`。仅请求已启用的聚合搜索音源。 |
 | GET | `/song/:id` | `platform` | Song 对象,无则 404 |
 | GET | `/album/:id` | `platform` | `{ songs: Song[] }` |
 | GET | `/playlist/:id` | `platform` | `{ songs: Song[] }` |
@@ -301,6 +331,8 @@ curl -X POST -H "X-API-Key: $KEY" -H "x-filename: theme.mp3" \
 ---
 
 ## 保存的队列 /api/saved-queues(非游客;需在设置页开启「保存队列」)
+
+保存或加载时须能访问目标机器人。追加清单需要 `player.queue`，替换还需 `player.control`。指定机器人的有效临时 DJ 授权也可用于播放和整理队列。
 
 所有权:私有为本人,`shared: true` 保存到共享桶;列表返回本人的+共享的;他人私有队列 404。
 
@@ -362,6 +394,8 @@ API Key **不能直接调用这些密钥管理端点**(403);游客 session 也�
 ---
 
 ## 用户管理 /api/users(管理员)
+
+通过管理员网页登录后，使用 `GET /api/users/:id/dj-grant` 查看临时 DJ 授权。向相同路径 PUT `{ "botId": "目标机器人 ID", "durationMinutes": 60 }` 即可授予或替换，DELETE 可撤销。目标必须是能访问该机器人的成员。期限 1–1440 分钟，服务器按请求校验有效期。API Key 不使用临时授权，不能直接调用这三个端点。
 
 | 方法 | 路径 | 参数 | 返回 |
 |------|------|------|------|

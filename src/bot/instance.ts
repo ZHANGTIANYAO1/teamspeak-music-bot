@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { ClientType } from "@honeybbq/teamspeak";
 import {
   TS3Client,
   type TS3ClientOptions,
@@ -233,14 +234,20 @@ export class BotInstance extends EventEmitter {
   readonly listening = new ListeningSession();
 
   updateRoomSettings(settings: RoomSettings): void {
+    const reorder = settings.fairQueue !== this.roomSettings.fairQueue;
     this.roomSettings = { ...settings };
-    this.player.setLoudnessNormalization?.(settings.loudnessNormalization);
+    this.player.setLoudnessNormalization(settings.loudnessNormalization);
     this.applyQueuePolicy();
+    if (reorder && this.connected) this.emit("stateChange");
   }
 
   testTone() {
+    const channel = this.tsClient.getChannelId();
+    const generation = this.lifecycleGeneration;
     return this.listening.testTone(
-      () => this.connected && this.player.getState() === "idle" && !this.isAdvancing && !this.streamRecovery?.inFlight,
+      () => this.connected && channel > 0n && this.tsClient.getChannelId() === channel &&
+        this.lifecycleGeneration === generation && this.player.getState() === "idle" &&
+        !this.isAdvancing && !this.streamRecovery?.inFlight && !this.streamRecovery?.pauseRequested,
       frame => this.tsClient.sendVoiceData(frame),
     );
   }
@@ -265,7 +272,7 @@ export class BotInstance extends EventEmitter {
   private resolveFmProvider?: () => MusicProvider;
   private fmRequesterName: string | undefined;
   private fmRequesterKey: string | undefined;
-  private autoplayRequest?: symbol;
+  private autoplayRequest?: { listeners?: Set<number> };
   private autoplayCursor?: { queueId: number; updatedAt: string; index: number };
   /** Results of the most recent !search, for "#N" selection (issue #90). */
   private lastSearchResults: Song[] = [];
@@ -585,6 +592,7 @@ export class BotInstance extends EventEmitter {
       // short-circuited on !this.connected, leaving player stuck as "playing".
       this.lifecycleGeneration++;
       this.connected = false;
+      this.autoplayRequest = undefined;
       this.listening?.finish("stopped");
       this.openProtocol?.reset();
       this._cancelIdleTimer();
@@ -644,12 +652,14 @@ export class BotInstance extends EventEmitter {
       this._resumeIfReturning(event.id, event.channelID);
       void this.refreshOccupancy();
     });
-    this.tsClient.on("clientLeave", (event: { id: number }) => {
+    this.tsClient.on("clientLeave", (event: { id: number; fromChannelID?: bigint }) => {
+      this.noteAutoplayDeparture(event.id, event.fromChannelID);
       this.voiceDucking.removeSpeaker(event.id);
       void this.refreshOccupancy();
     });
-    this.tsClient.on("clientMoved", (event: { id: number; targetChannelID: bigint }) => {
+    this.tsClient.on("clientMoved", (event: { id: number; targetChannelID: bigint; fromChannelID?: bigint }) => {
       if (event.id === this.tsClient.getClientId()) {
+        this.autoplayRequest = undefined;
         // Moving the bot invalidates every activity deadline from its old
         // channel even if no individual leave events arrive.
         this.voiceDucking.reset(false);
@@ -660,11 +670,23 @@ export class BotInstance extends EventEmitter {
         });
         this.openProtocol?.scheduleAnnounce();
       } else {
+        if (this.autoplayRequest && event.targetChannelID !== this.tsClient.getChannelId()) {
+          this.noteAutoplayDeparture(event.id, event.fromChannelID);
+        }
         this.voiceDucking.removeSpeaker(event.id);
         this._resumeIfReturning(event.id, event.targetChannelID);
       }
       void this.refreshOccupancy();
     });
+  }
+
+  private noteAutoplayDeparture(clientId: number, fromChannelId?: bigint): void {
+    const request = this.autoplayRequest;
+    if (!request || (fromChannelId && fromChannelId !== this.tsClient.getChannelId())) return;
+    const listeners = request.listeners;
+    // The in-flight client list may predate this leave event. Until it
+    // returns, a potentially relevant departure makes it unsafe to use.
+    if (!listeners || (listeners.delete(clientId) && listeners.size === 0)) this.autoplayRequest = undefined;
   }
 
   private registerManagedVoiceClient(): void {
@@ -1406,6 +1428,8 @@ export class BotInstance extends EventEmitter {
       this.listening?.sourceResult(song.platform, this.config?.enabledProviders && !isProviderEnabled(this.config, song.platform) ? "disabled" : failure.code);
       onFailure?.(failure);
       return false;
+    } finally {
+      if (this.playbackRequest === request) this.listening?.endLookup();
     }
 
     // A direct play request commits its queue only after playback starts.
@@ -1426,6 +1450,7 @@ export class BotInstance extends EventEmitter {
         botId: this.id,
         songId: song.id,
         songName: song.name,
+        duration: song.duration,
         artist: song.artist,
         album: song.album,
         platform: song.platform,
@@ -1735,6 +1760,7 @@ export class BotInstance extends EventEmitter {
       this.withRequester(s, requesterName, requesterKey),
     );
     if (mode === "replace") {
+      this.listening?.finish("skipped");
       this.player.stop();
       this.queue.clear();
       this.disableFmMode();
@@ -1847,6 +1873,7 @@ export class BotInstance extends EventEmitter {
   }
 
   private cmdStop(): string {
+    this.playbackRequest = undefined;
     this.autoplayRequest = undefined;
     this.autoplayCursor = undefined;
     this.listening?.finish("stopped");
@@ -1950,6 +1977,7 @@ export class BotInstance extends EventEmitter {
   }
 
   private cmdClear(): string {
+    this.playbackRequest = undefined;
     this.listening?.finish("stopped");
     this.spotifyController.stop();
     this.currentSourceIsSpotify = false;
@@ -2065,6 +2093,7 @@ export class BotInstance extends EventEmitter {
     const songs = await provider.getPlaylistSongs(playlistId);
     if (songs.length === 0) return "Playlist is empty or not found";
 
+    this.listening?.finish("skipped");
     this.player.stop();
     this.queue.clear();
     this.disableFmMode();
@@ -2103,6 +2132,7 @@ export class BotInstance extends EventEmitter {
     const songs = await provider.getAlbumSongs(albumId);
     if (songs.length === 0) return "Album is empty or not found";
 
+    this.listening?.finish("skipped");
     this.player.stop();
     this.queue.clear();
     this.disableFmMode();
@@ -2139,6 +2169,7 @@ export class BotInstance extends EventEmitter {
     if (songs.length === 0)
       return "No FM songs available (need to login first)";
 
+    this.listening?.finish("skipped");
     this.player.stop();
     this.queue.clear();
     for (const song of songs) {
@@ -2177,6 +2208,7 @@ export class BotInstance extends EventEmitter {
       filtered = result.songs.slice(0, 20);
     }
 
+    this.listening?.finish("skipped");
     this.player.stop();
     this.queue.clear();
     this.disableFmMode();
@@ -2356,7 +2388,7 @@ export class BotInstance extends EventEmitter {
       return;
     }
     if (!st || st.songs.length === 0) return;
-    this.queue.restore({
+    const resumeCurrent = this.queue.restore({
       songs: st.songs,
       currentIndex: st.currentIndex,
       mode: st.mode as PlayMode,
@@ -2367,7 +2399,7 @@ export class BotInstance extends EventEmitter {
       this.resolveFmProvider = undefined;
     }
     const current = this.queue.current();
-    if (current) {
+    if (current && resumeCurrent) {
       this.player.resetFailures();
       await this.resolveAndPlay(current);
     }
@@ -2542,7 +2574,7 @@ export class BotInstance extends EventEmitter {
   private async startRoomAutoplay(): Promise<"started" | "unavailable" | "cancelled"> {
     const queueId = this.roomAutoplayQueueId();
     if (queueId === null || this.autoPaused) return "unavailable";
-    const request = Symbol();
+    const request: { listeners?: Set<number> } = {};
     this.autoplayRequest = request;
     const mutation = this.queue.getMutation();
     const generation = this.lifecycleGeneration;
@@ -2554,7 +2586,15 @@ export class BotInstance extends EventEmitter {
     try {
       const clients = await this.tsClient.getClientsInChannel();
       if (!isCurrent()) return "cancelled";
-      if ((occupancyFromClientList(clients.length) ?? 0) < 1) return "unavailable";
+      const selfId = this.tsClient.getClientId();
+      // Without the bot itself the response does not describe its channel.
+      if (!clients.some(client => Number(client.id) === selfId)) return "unavailable";
+      request.listeners = new Set(clients
+        .filter(client => client.type === ClientType.Voice && Number(client.id) !== selfId &&
+          !this.managedVoiceClients.hasClientUid(client.uid) &&
+          !this.managedVoiceClients.has(this.voiceServerScope, Number(client.id)))
+        .map(client => Number(client.id)));
+      if (request.listeners.size === 0) return "unavailable";
       const saved = this.database.getSavedQueue(queueId);
       if (!saved || saved.ownerId !== SHARED_QUEUE_OWNER || saved.songs.length === 0) return "unavailable";
       const cursor = this.autoplayCursor;

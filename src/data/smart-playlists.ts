@@ -52,7 +52,7 @@ export async function evaluateRule(database: BotDatabase, config: BotConfig, bot
   if (rule.from === "history") {
     candidates = database.getPlayHistory(botId, 500).map(row => ({
       id: row.songId, name: row.songName, album: row.album, artist: row.artist,
-      platform: row.platform, coverUrl: row.coverUrl, duration: 0,
+      platform: row.platform, coverUrl: row.coverUrl, duration: row.duration ?? 0,
     }));
   } else if (rule.from === "shared") {
     if (!config.savedQueuesEnabled) return null;

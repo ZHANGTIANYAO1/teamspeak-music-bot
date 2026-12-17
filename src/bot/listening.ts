@@ -25,8 +25,13 @@ export class ListeningSession {
   private generation = 0;
 
   sourceResult(platform: string, status: SourceStatus) {
+    if (status === "resolving") this.generation++;
     const known = [...GATEABLE_PROVIDERS, "local", "spotify"].includes(platform);
     this.source = { platform: known ? platform : "", status };
+  }
+
+  endLookup() {
+    if (this.source.status === "resolving") this.source = { platform: "", status: "unchecked" };
   }
 
   start(song: Song) {
@@ -68,6 +73,7 @@ export class ListeningSession {
     if (this.active) this.active.outcome = outcome;
     this.pending = this.active = undefined;
     if (outcome === "stopped") {
+      this.endLookup();
       this.ended = true;
       this.generation++;
     }
@@ -94,7 +100,7 @@ export class ListeningSession {
 
   // Separate encoder keeps the player, queue, playback counters and scrobbles untouched.
   async testTone(idle: () => boolean, send: (frame: Buffer) => TS3VoiceSendResult) {
-    if (this.toneActive || !idle()) return "busy";
+    if (this.toneActive || this.source.status === "resolving" || !idle()) return "busy";
     this.toneActive = true;
     const generation = this.generation;
     try {

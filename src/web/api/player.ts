@@ -128,6 +128,7 @@ export function createPlayerRouter(
     requesterKey?: string,
   ) {
     return bot.runExclusive(async () => {
+      bot.listening?.finish("skipped");
       bot.getPlayer().stop();
       bot.getPlayer().resetFailures();
       const queue = bot.getQueueManager();
@@ -391,6 +392,7 @@ export function createPlayerRouter(
           return { status: 400 as const, body: { error: "Invalid queue index" } };
         }
         const player = bot.getPlayer();
+        bot.listening?.finish("skipped");
         player.stop(true);
         player.resetFailures();
         const session = player.getPlaybackSessionId();
@@ -752,7 +754,7 @@ export function createPlayerRouter(
       name: r.songName,
       artist: r.artist,
       album: r.album,
-      duration: 0,
+      duration: r.duration ?? 0,
       coverUrl: r.coverUrl,
       platform: r.platform,
       playedAt: r.playedAt,

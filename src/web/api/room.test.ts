@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import express from "express";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { createSavedQueuesRouter } from "./saved-queues.js";
+import pino from "pino";
 import request from "supertest";
 import { createRoomRouter } from "./room.js";
 import { getDefaultConfig } from "../../data/config.js";
@@ -41,11 +46,34 @@ beforeEach(() => {
       : { id: "r", username: "private-name", role: "admin" };
     next();
   });
-  app.use(createRoomRouter({ getBot: (id: string) => ["r", "s"].includes(id) ? bot : undefined } as unknown as BotManager, db, config));
+  const manager = { getBot: (id: string) => ["r", "s"].includes(id) ? bot : undefined } as unknown as BotManager;
+  app.use(createRoomRouter(manager, db, config));
+  app.use("/saved", createSavedQueuesRouter(db, manager, () => true, pino({level:"silent"})));
 });
 afterEach(() => db.close());
 
 describe("room playback options", () => {
+  it("upgrades without opting rooms into new behavior or losing history", () => {
+    const dir = mkdtempSync(join(tmpdir(), "room-upgrade-"));
+    const path = join(dir, "upgrade.db");
+    let disk = createDatabase(path);
+    try {
+      disk.saveBotInstance(db.getBotInstances().find(b => b.id === "r")!);
+      const entry = { botId: "r", songId: "17", songName: "Keep", album: "", artist: "Singer", coverUrl: "", platform: "qq" as const };
+      disk.addPlayHistory(entry);
+      disk.db.exec("DROP TABLE room_settings; DROP TABLE smart_playlists; DROP TABLE temporary_dj_grants; ALTER TABLE play_history DROP COLUMN duration");
+      disk.close();
+      disk = createDatabase(path);
+      expect(readRoomSettings(disk, "r")).toEqual(DEFAULT_ROOM_SETTINGS);
+      expect(disk.getPlayHistory("r", 1)[0]).toMatchObject({ songName: "Keep", duration: 0 });
+      disk.addPlayHistory({ ...entry, duration: 180 });
+      disk.addPlayHistory(entry);
+      expect(disk.getPlayHistory("r", 1)[0].duration).toBe(180);
+    } finally {
+      if (disk.db.open) disk.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it("keeps existing and new rooms opt-in, isolates settings, handles deleted playlists", async () => {
     const shared = db.saveQueue(SHARED_QUEUE_OWNER, "mix", [song]);
     const privateQ = db.saveQueue("r", "private", [song]);
@@ -60,7 +88,8 @@ describe("room playback options", () => {
     expect(bot.updateRoomSettings).toHaveBeenCalledWith(room);
     expect(readRoomSettings(db,"r")).toEqual(room);
     expect(readRoomSettings(db,"s")).toEqual(DEFAULT_ROOM_SETTINGS);
-    db.deleteSavedQueue(shared.id);
+    await request(app).delete("/saved/" + shared.id).expect(200);
+    expect(bot.updateRoomSettings).toHaveBeenLastCalledWith({ ...room, autoplayQueueId: null });
     expect(readRoomSettings(db,"r").autoplayQueueId).toBeNull();
     await request(app).put("/r/room").send(DEFAULT_ROOM_SETTINGS).expect(200);
     expect(readRoomSettings(db,"r")).toEqual(DEFAULT_ROOM_SETTINGS);
