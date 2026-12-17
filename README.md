@@ -581,6 +581,7 @@ teamspeak-music-bot/
 │   ├── music/                  # 音源服务
 │   │   ├── provider.ts         # 统一 MusicProvider 接口
 │   │   ├── jellyfin.ts         # Jellyfin 适配器（可选音源，直连 REST API）
+│   │   ├── subsonic.ts         # Subsonic / OpenSubsonic 适配器（默认关闭）
 │   │   ├── netease.ts          # 网易云音乐适配器
 │   │   ├── qq.ts               # QQ 音乐适配器
 │   │   ├── bilibili.ts         # 哔哩哔哩适配器（视频音频提取）
@@ -636,6 +637,7 @@ teamspeak-music-bot/
 | **音频处理** | FFmpeg (ffmpeg-static 内置), @discordjs/opus |
 | **TS 协议** | @honeybbq/teamspeak（TS3 / TS6 完整客户端协议，支持 OpenProtocol v1） |
 | **Jellyfin** | Jellyfin REST API（可选音源，直连，无额外 npm 依赖） |
+| **Subsonic** | Subsonic / OpenSubsonic REST API（可选音源，默认关闭） |
 | **网易云 API** | NeteaseCloudMusicApi |
 | **QQ 音乐 API** | @sansenjian/qq-music-api（锁定 `~2.4.0`，需 Node ≥ 20.17） |
 | **哔哩哔哩** | BiliBili Web API（搜索、DASH 音频流、QR 登录） |
@@ -693,11 +695,11 @@ teamspeak-music-bot/
 
 ### enabledProviders：音源开关
 
-`config.json` 的 `enabledProviders` 数组决定哪些音源可用（默认 `["netease", "qq", "bilibili", "youtube", "kugou"]`，即在线音源全开、Jellyfin 关闭）：
+`config.json` 的 `enabledProviders` 数组决定哪些音源可用。默认值为 `["netease", "qq", "bilibili", "youtube", "kugou"]`。Jellyfin 和 Subsonic 均需手动开启。
 
-- 可选值：`jellyfin`、`netease`、`qq`、`bilibili`、`youtube`、`kugou`（`local` 由 `localAudioEnabled` 控制，`spotify` 由 `spotify.enabled` 控制）
-- 未列出的音源：聊天命令返回「音源未启用」、REST 返回 400、WebUI 搜索栏 / 登录卡 / FM 卡片自动隐藏
-- 不带平台标志的命令默认走**固定优先级中第一个已启用的音源**：网易云 → QQ → 酷狗 → Jellyfin → B站 → YouTube（默认配置下即网易云）
+- 可选值包括 `jellyfin`、`subsonic`、`netease`、`qq`、`bilibili`、`youtube`、`kugou`。`local` 由 `localAudioEnabled` 控制，`spotify` 由 `spotify.enabled` 控制。
+- 未启用的音源不会出现在网页搜索栏。聊天命令提示「音源未启用」，搜索接口返回 400，直接请求已关闭的 Subsonic 播放接口会返回 403。
+- 未指定平台或默认音源时，按网易云 → QQ → 酷狗 → Jellyfin → Subsonic → B站 → YouTube 的顺序选取第一个已启用的音源。
 - **自定义默认音源（`defaultPlatform`）** — 想让不带标志的 `!play 歌名` 直接用某个音源（例如常听哔哩哔哩，免去每次加 `-b`），可在 设置 → 默认音源 里选择，或在 `config.json` 中设置 `"defaultPlatform": "bilibili"`。取值须是 `enabledProviders` 里已启用的音源，否则被忽略（回退到上面的固定优先级）；留空 / `null` / 删除该字段即恢复固定优先级。WebUI 保存后即时生效，无需重启
 - 网易云 / QQ 停用时，其内嵌 API 服务（端口 3001 / 3200）**不会启动**
 - 示例（Jellyfin 为主、只留网易云备用）：`"enabledProviders": ["jellyfin", "netease"]`（默认音源仍为网易云，点歌用 `-j`、停用网易云，或直接把 `defaultPlatform` 设为 `"jellyfin"`）；示例（纯 Jellyfin）：`"enabledProviders": ["jellyfin"]`
@@ -705,7 +707,7 @@ teamspeak-music-bot/
 
 ## 可选：YouTube 音源
 
-YouTube 是**可选**的音源，默认**未启用**，需要安装 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 才能使用。启用后可通过聊天命令 `!play -y <关键词>` 或 WebUI 的 YouTube 平台选项搜索/播放 YouTube 视频的音频流。
+默认音源列表中包含 YouTube，实际播放需要安装 [yt-dlp](https://github.com/yt-dlp/yt-dlp)。安装后可通过聊天命令 `!play -y <关键词>` 搜索和播放 YouTube 视频的音频流。
 
 ### 启用方式（任选其一）
 
@@ -1021,7 +1023,13 @@ A：本项目内置 `/login` 限流（每 IP 每分钟 5 次），但生产部�
 
 > 完整历史请查看 [git log](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/commits/main) 或 [Releases](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/releases)。这里只列出重要变更和面向用户的破坏性改动。
 
-### 最新版本 — v1.16.2 网易云歌单加载与计数修复
+### 最新版本 — v1.17.0 可选 Subsonic 音源、频道语音加密与播放历史去重
+
+- **Subsonic / OpenSubsonic** 默认关闭。具备机器人管理权限的用户可以在「设置 → 音乐平台」连接自建音乐库，手动启用后可搜索、播放、浏览专辑和歌单。音质可独立设置。关闭音源时停止对应播放并保留队列。 [#207](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/pull/207)
+- **频道语音加密** 支持通过 `TEAMSPEAK_ENCRYPTED_VOICE=1` 为同一进程内的所有机器人开启，默认发送方式不变。Docker 镜像已预装支持，源码安装需先运行 `npm run enable:encrypted-voice`。详见[频道语音加密](#频道语音加密)。 [#209](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/pull/209)
+- **播放历史** 按机器人、音源和歌曲去重，重播置顶，缺失的曲目信息优先沿用已有记录。升级时自动添加排序字段和索引，保留已有记录。主动删除一首歌的历史会同时删除它在该机器人下的旧重复记录。 [#205](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/pull/205)
+
+### v1.16.2 网易云歌单加载与计数修复
 
 - 超过 1000 首的网易云歌单按原顺序分批加载，网页详情、「播放全部」与 `!playlist` 均可读取完整歌单。缺失的歌曲详情会记录数量告警，某一批请求失败时会报错，避免把失败当作完整歌单。 [#202](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/pull/202)
 - 网易云音乐库、推荐和搜索中的歌单卡片按当前音乐账号可见的曲目计数，含云盘曲目时补查详情，避免漏算或重复相加。补查采用有限并发和 5 秒总时限；查询失败或超时时保留列表原有数量。 [#203](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/pull/203)

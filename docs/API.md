@@ -230,9 +230,9 @@ Subsonic 默认关闭。只有具备 `bot.manage` 权限的用户能读取连接
 | GET | `/queue` | `{ queue: QueuedSong[], status: BotStatus }` |
 | GET | `/elapsed` | `{ elapsed: 42.5 }` |
 | DELETE | `/queue/:index` | `{ message }`(移除指定下标,能力 `player.queue`) |
-| GET | `/history?limit=50` | `{ history: [{ rowId, id, name, artist, album, coverUrl, platform, playedAt, requestedBy }] }` |
-| DELETE | `/history/:rowId` | `{ deleted }`(删除单条记录,能力 `player.queue`) |
-| DELETE | `/history` | `{ deleted }`(请求体 `{ ids: number[] }` 批量删除 1–500 条或 `{ all: true }` 清空,能力 `player.queue`) |
+| GET | `/history?limit=50` | `{ history: [{ rowId, id, name, artist, album, coverUrl, platform, playedAt, requestedBy }] }`，同一机器人按音源和歌曲 ID 去重，最近重播的歌曲排在前面 |
+| DELETE | `/history/:rowId` | `{ deleted }`，删除该歌曲在当前机器人的历史，包含升级前的重复记录，需 `player.queue` |
+| DELETE | `/history` | `{ deleted }`，传 `{ ids: number[] }` 指定 1–500 个 rowId，返回删除的歌曲数。传 `{ all: true }` 清空并返回删除的数据库行数。需 `player.queue` |
 | GET | `/profile` | ProfileConfig |
 | PUT | `/profile` | ProfileConfig(能力 `bot.manage`) |
 
