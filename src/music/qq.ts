@@ -8,6 +8,7 @@ import type {
   Playlist,
   PlaylistDetail,
   LyricLine,
+  SearchOptions,
   SearchResult,
   QrCodeResult,
   AuthStatus,
@@ -289,7 +290,7 @@ export class QQMusicProvider implements MusicProvider {
     };
   }
 
-  async search(query: string, limit = 20, offset = 0): Promise<SearchResult> {
+  async search(query: string, limit = 20, offset = 0, options?: SearchOptions): Promise<SearchResult> {
     // Primary: u.y.qq.com/cgi-bin/musicu.fcg — supports songs + albums +
     // playlists. Fixed per https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/issues/61
     // (removed searchid, num_per_page >= 10, corrected search_type values).
@@ -298,7 +299,7 @@ export class QQMusicProvider implements MusicProvider {
 
     // Fallback: c.y.qq.com/soso/fcgi-bin/client_search_cp (song + album,
     // no playlist support). Kept as redundancy.
-    return this.searchViaClientSearchCp(query, limit, offset);
+    return this.searchViaClientSearchCp(query, limit, offset, options);
   }
 
   /** Primary search via u.y.qq.com/cgi-bin/musicu.fcg.
@@ -379,7 +380,8 @@ export class QQMusicProvider implements MusicProvider {
   private async searchViaClientSearchCp(
     query: string,
     limit: number,
-    offset = 0
+    offset: number,
+    options?: SearchOptions,
   ): Promise<SearchResult> {
     // `p` is the 1-based page cursor. The web pages in limit-aligned steps so
     // offset is a multiple of limit.
@@ -405,6 +407,9 @@ export class QQMusicProvider implements MusicProvider {
       qqSearchApi.get("/soso/fcgi-bin/client_search_cp", { params: songParams }),
       qqSearchApi.get("/soso/fcgi-bin/client_search_cp", { params: albumParams }),
     ]);
+    if (options?.reportFailures && songRes.status === "rejected" && albumRes.status === "rejected") {
+      throw songRes.reason;
+    }
 
     const songList: any[] =
       songRes.status === "fulfilled"

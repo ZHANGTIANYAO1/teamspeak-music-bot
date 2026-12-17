@@ -8,6 +8,8 @@ interface User {
   bots?: "all" | string[];
   guest?: Record<string, boolean> | null;
   accentColor?: string | null;
+  temporaryDj?: { botId: string; expiresAt: number } | null;
+  serverTime?: number;
 }
 
 const currentUser = ref<User | null>(null);
@@ -16,16 +18,38 @@ const guestAllowed = ref(false);
 const ready = ref(false);
 
 let pollTimer: ReturnType<typeof setInterval> | null = null;
-const POLL_INTERVAL_MS = 60_000;
+let djExpiryTimer: ReturnType<typeof setTimeout> | null = null;
+let djDeadline = 0;
+let refreshSequence = 0;
+let lastRefreshAt = 0;
+
+function setCurrentUser(user: User | null) {
+  if (djExpiryTimer !== null) clearTimeout(djExpiryTimer);
+  djExpiryTimer = null;
+  djDeadline = 0;
+  currentUser.value = user;
+  const grant = user?.temporaryDj;
+  if (!user || !grant) return;
+  const remaining = Math.max(0, grant.expiresAt - (user.serverTime ?? Date.now()));
+  djDeadline = performance.now() + remaining;
+  djExpiryTimer = setTimeout(() => {
+    const current = currentUser.value;
+    if (current?.id === user.id) setCurrentUser({ ...current, temporaryDj: null });
+  }, remaining);
+}
+
+function refreshWhenVisible() {
+  if (currentUser.value && !document.hidden) void refreshMe().catch(() => {});
+}
 
 function ensurePollStarted() {
   if (pollTimer !== null) return;
   pollTimer = setInterval(() => {
-    if (currentUser.value !== null) {
-      // Best-effort refresh; ignore errors (network blips etc.)
-      refreshMe().catch(() => {});
-    }
-  }, POLL_INTERVAL_MS);
+    const interval = currentUser.value?.role === 'member' ? 15_000 : 60_000;
+    if (performance.now() - lastRefreshAt >= interval) refreshWhenVisible();
+  }, 5_000);
+  document.addEventListener('visibilitychange', refreshWhenVisible);
+  window.addEventListener('focus', refreshWhenVisible);
 }
 
 function stopPoll() {
@@ -33,6 +57,8 @@ function stopPoll() {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  document.removeEventListener('visibilitychange', refreshWhenVisible);
+  window.removeEventListener('focus', refreshWhenVisible);
 }
 
 async function refreshNeedsSetup(): Promise<void> {
@@ -45,18 +71,18 @@ async function refreshNeedsSetup(): Promise<void> {
 }
 
 async function refreshMe(): Promise<void> {
+  const sequence = ++refreshSequence;
+  lastRefreshAt = performance.now();
   const res = await fetch("/api/session/me", { credentials: "same-origin" });
-  if (res.status === 200) {
-    currentUser.value = (await res.json()) as User;
-  } else {
-    currentUser.value = null;
-  }
+  if (!res.ok && res.status !== 401 && res.status !== 403) return;
+  const user = res.ok ? (await res.json()) as User : null;
+  if (refreshSequence === sequence) setCurrentUser(user);
 }
 
 async function refresh(): Promise<void> {
   await refreshNeedsSetup();
   if (needsSetup.value) {
-    currentUser.value = null;
+    setCurrentUser(null);
   } else {
     await refreshMe();
   }
@@ -75,7 +101,7 @@ async function login(username: string, password: string): Promise<void> {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `login failed (${res.status})`);
   }
-  currentUser.value = (await res.json()) as User;
+  setCurrentUser((await res.json()) as User);
   // Login response omits capabilities/bots; fetch the authoritative ones from /me.
   await refreshMe();
 }
@@ -86,7 +112,7 @@ async function continueAsGuest(): Promise<void> {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `guest entry failed (${res.status})`);
   }
-  currentUser.value = (await res.json()) as User;
+  setCurrentUser((await res.json()) as User);
   await refreshMe(); // authoritative role + guest flags + bots
 }
 
@@ -101,7 +127,7 @@ async function setup(username: string, password: string): Promise<void> {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error ?? `setup failed (${res.status})`);
   }
-  currentUser.value = (await res.json()) as User;
+  setCurrentUser((await res.json()) as User);
   needsSetup.value = false;
   // Setup response omits capabilities/bots; fetch the authoritative ones from /me.
   await refreshMe();
@@ -110,7 +136,8 @@ async function setup(username: string, password: string): Promise<void> {
 async function logout(): Promise<void> {
   stopPoll();
   await fetch("/api/session/logout", { method: "POST", credentials: "same-origin" });
-  currentUser.value = null;
+  refreshSequence++;
+  setCurrentUser(null);
 }
 
 async function saveAccentColor(accentColor: string): Promise<void> {
@@ -144,6 +171,16 @@ function canControlBot(botId: string): boolean {
   return Array.isArray(u.bots) && u.bots.includes(botId);
 }
 
+function hasTemporaryDjFor(botId: string | null): boolean {
+  const user = currentUser.value;
+  return botId !== null && user?.role === 'member' && user.temporaryDj?.botId === botId
+    && performance.now() < djDeadline && canControlBot(botId);
+}
+
+function canUsePlayback(capability: 'player.control' | 'player.queue', botId: string | null): boolean {
+  return botId !== null && canControlBot(botId) && (can(capability) || hasTemporaryDjFor(botId));
+}
+
 export function useSession() {
   return {
     currentUser: readonly(currentUser),
@@ -154,6 +191,7 @@ export function useSession() {
     isGuest: computed(() => currentUser.value?.role === 'guest'),
     ready: readonly(ready),
     refresh,
+    refreshPermissions: refreshMe,
     login,
     logout,
     setup,
@@ -162,5 +200,7 @@ export function useSession() {
     can,
     guestCan,
     canControlBot,
+    canUsePlayback,
+    hasTemporaryDjFor,
   };
 }

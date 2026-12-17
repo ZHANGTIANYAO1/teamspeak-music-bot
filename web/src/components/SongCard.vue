@@ -37,7 +37,7 @@
 import { computed } from 'vue';
 import { Icon } from '@iconify/vue';
 import CoverArt from './CoverArt.vue';
-import { Song } from '../stores/player.js';
+import { usePlayerStore, type Song } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
 
 const platformNames: Record<Song['platform'], string> = {
@@ -51,10 +51,11 @@ defineProps<{
   active?: boolean;
 }>();
 
-const { can, guestCan } = useSession();
-const showPlay = computed(() => can('player.control') || guestCan('playNow'));
-const showPlayNext = computed(() => can('player.control') || guestCan('playNext'));
-const showAdd = computed(() => can('player.queue') || guestCan('addToQueue'));
+const { guestCan } = useSession();
+const store = usePlayerStore();
+const showPlay = computed(() => store.canUsePlayback('player.control') || guestCan('playNow'));
+const showPlayNext = computed(() => store.canUsePlayback('player.control') || guestCan('playNext'));
+const showAdd = computed(() => store.canUsePlayback('player.queue') || guestCan('addToQueue'));
 
 const emit = defineEmits<{
   play: [];

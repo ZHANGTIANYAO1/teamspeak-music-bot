@@ -134,13 +134,13 @@ const HOT_SONG_PREVIEW = 10;
 
 const store = usePlayerStore();
 const route = useRoute();
-const { can, guestCan } = useSession();
+const { guestCan } = useSession();
 
 // Same permission as "play all" on a playlist: members need player.control,
 // guests need the playCollection flag.
-const canPlayAll = computed(() => can('player.control') || guestCan('playCollection'));
+const canPlayAll = computed(() => store.canUsePlayback('player.control') || guestCan('playCollection'));
 const canShuffle = computed(() =>
-  canPlayAll.value && (can('player.control') || guestCan('playMode')),
+  canPlayAll.value && (store.canUsePlayback('player.control') || guestCan('playMode')),
 );
 
 const artist = ref<ArtistDetail | null>(null);

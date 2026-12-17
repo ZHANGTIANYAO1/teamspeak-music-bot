@@ -169,6 +169,7 @@ export function createSessionRouter(
   router.get("/me", requireAuthInline, (req, res) => {
     const user = req.user!;
     const cfg = getGuestConfig();
+    const serverTime = Date.now();
     const ctx = resolvePermissionContext(
       user.role,
       user.id,
@@ -181,6 +182,8 @@ export function createSessionRouter(
       role: user.role,
       capabilities: [...ctx.capabilities],
       bots: ctx.bots === "all" ? "all" : [...ctx.bots],
+      temporaryDj: user.role === "member" ? permissions.getTemporaryDj(user.id, serverTime) : null,
+      serverTime,
       guest: ctx.guest ?? null,
       accentColor: user.role === "guest" ? null : users.getAccentColor(user.id),
     });

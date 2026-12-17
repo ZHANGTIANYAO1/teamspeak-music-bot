@@ -27,6 +27,7 @@ import type {
   Playlist,
   PlaylistDetail,
   QrCodeResult,
+  SearchOptions,
   SearchResult,
   Song,
   SongUrlResult,
@@ -639,7 +640,7 @@ export class KugouProvider implements MusicProvider {
   }
 
   // --- Search (verified live via the unsigned mobile endpoint) ---------------
-  async search(query: string, limit = 20, offset = 0): Promise<SearchResult> {
+  async search(query: string, limit = 20, offset = 0, options?: SearchOptions): Promise<SearchResult> {
     const q = query.trim();
     if (!q) return { songs: [], playlists: [], albums: [] };
     try {
@@ -649,9 +650,13 @@ export class KugouProvider implements MusicProvider {
       const res = await this.mobileHttp.get("http://mobilecdn.kugou.com/api/v3/search/song", {
         params: { format: "json", keyword: q, page, pagesize: limit, showtype: 1 },
       });
+      if (options?.reportFailures && (res.data?.status === 0 || Number(res.data?.errcode ?? 0) !== 0)) {
+        throw new Error("Kugou search failed");
+      }
       const info = res.data?.data?.info as KugouRawSong[] | undefined;
       return { songs: mapKugouSongs(info), playlists: [], albums: [] };
-    } catch {
+    } catch (err) {
+      if (options?.reportFailures) throw err;
       return { songs: [], playlists: [], albums: [] };
     }
   }

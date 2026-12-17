@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, PassThrough } from "node:stream";
 import { EventEmitter } from "node:events";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import pino from "pino";
-import { buildFfmpegArgs, shouldUsePowerShellDownload, cleanupTempDir, shouldEndOnStall, volumeToFactor, AudioPlayer } from "./player.js";
+import { buildFfmpegArgs, getFfmpegCommand, shouldUsePowerShellDownload, cleanupTempDir, shouldEndOnStall, volumeToFactor, AudioPlayer } from "./player.js";
 import type { Logger } from "../logger.js";
 
 // Only replace process creation in the regression cases below. Their pipes,
@@ -23,6 +23,41 @@ function getHeadersArg(args: string[]): string {
 }
 
 describe("buildFfmpegArgs", () => {
+  it("optionally raises quiet tracks with real FFmpeg while preserving the PCM format", () => {
+    const ffmpeg = getFfmpegCommand();
+    const dir = mkdtempSync(join(tmpdir(), "tsbot-loudness-"));
+    const file = join(dir, "quiet.wav");
+    try {
+      const generated = spawnSync(ffmpeg, [
+        "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+        "-af", "volume=0.1", file,
+      ], { timeout: 5000 });
+      expect(generated.status, generated.stderr?.toString()).toBe(0);
+
+      const originalArgs = buildFfmpegArgs(file, 0);
+      expect(originalArgs).not.toContain("-af");
+      const normalizedArgs = buildFfmpegArgs(file, 0, undefined, true);
+      const original = spawnSync(ffmpeg, originalArgs, { timeout: 5000 });
+      const normalized = spawnSync(ffmpeg, normalizedArgs, { timeout: 5000 });
+      expect(original.status, original.stderr?.toString()).toBe(0);
+      expect(normalized.status, normalized.stderr?.toString()).toBe(0);
+      const frameBytes = 48000 * 2 * 2;
+      expect(original.stdout.length).toBe(4 * frameBytes);
+      expect(normalized.stdout.length).toBe(original.stdout.length);
+
+      function rmsLastSecond(pcm: Buffer): number {
+        let energy = 0;
+        for (let i = pcm.length - frameBytes; i < pcm.length; i += 2) {
+          energy += pcm.readInt16LE(i) ** 2;
+        }
+        return Math.sqrt(energy / (frameBytes / 2));
+      }
+      expect(rmsLastSecond(normalized.stdout)).toBeGreaterThan(3 * rmsLastSecond(original.stdout));
+    } finally {
+      cleanupTempDir(dir);
+    }
+  });
+
   it("sends provider HTTP headers before opening a stream", () => {
     const url = "https://music.example.com/rest/stream.view";
     const args = buildFfmpegArgs(url, 0, { userAgent: "tsmusicbot/1.0", accept: "application/json, */*" });

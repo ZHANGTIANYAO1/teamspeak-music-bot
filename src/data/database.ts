@@ -47,6 +47,7 @@ export interface PlayHistoryEntry {
   botId: string;
   songId: string;
   songName: string;
+  duration?: number;
   artist: string;
   album: string;
   platform: QueuedSong["platform"];
@@ -317,6 +318,9 @@ function migrateSchema(db: Database.Database): void {
 
   const historyColumns = db.prepare("PRAGMA table_info(play_history)").all() as Array<{ name: string }>;
   const historyColNames = historyColumns.map((c) => c.name);
+  if (!historyColNames.includes("duration")) {
+    db.exec("ALTER TABLE play_history ADD COLUMN duration REAL NOT NULL DEFAULT 0");
+  }
   if (!historyColNames.includes("requestedBy")) {
     db.exec("ALTER TABLE play_history ADD COLUMN requestedBy TEXT NOT NULL DEFAULT ''");
   }
@@ -439,6 +443,13 @@ function initTables(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_user_bot_access_userId ON user_bot_access(userId);
 
+    CREATE TABLE IF NOT EXISTS temporary_dj_grants (
+      userId TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      botId TEXT NOT NULL REFERENCES bot_instances(id) ON DELETE CASCADE,
+      expiresAt INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_temporary_dj_grants_botId ON temporary_dj_grants(botId);
+
     CREATE TABLE IF NOT EXISTS saved_queues (
       id        INTEGER PRIMARY KEY AUTOINCREMENT,
       ownerId   TEXT NOT NULL,
@@ -450,6 +461,22 @@ function initTables(db: Database.Database): void {
       UNIQUE(ownerId, name)
     );
     CREATE INDEX IF NOT EXISTS idx_saved_queues_ownerId ON saved_queues(ownerId);
+
+    CREATE TABLE IF NOT EXISTS smart_playlists (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      botId TEXT NOT NULL REFERENCES bot_instances(id) ON DELETE CASCADE,
+      userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      rule TEXT NOT NULL,
+      UNIQUE (botId, userId, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS room_settings (
+      botId TEXT PRIMARY KEY REFERENCES bot_instances(id) ON DELETE CASCADE,
+      fairQueue INTEGER NOT NULL DEFAULT 0,
+      loudnessNormalization INTEGER NOT NULL DEFAULT 0,
+      autoplayQueueId INTEGER REFERENCES saved_queues(id) ON DELETE SET NULL
+    );
 
     CREATE TABLE IF NOT EXISTS queue_state (
       botId        TEXT PRIMARY KEY,
@@ -605,18 +632,20 @@ export function createDatabase(dbPath: string): BotDatabase {
     ORDER BY ${historyOrder("history.")} DESC, history.id DESC LIMIT 1
   `);
   const insertHistory = db.prepare(`
-    INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl, requestedBy, playedAt, lastPlayedOrder)
-    VALUES (@botId, @songId, @songName, @artist, @album, @platform, @coverUrl, @requestedBy, ${now}, @order)
+    INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl, requestedBy, playedAt, lastPlayedOrder, duration)
+    VALUES (@botId, @songId, @songName, @artist, @album, @platform, @coverUrl, @requestedBy, ${now}, @order, @duration)
   `);
   const refreshHistory = db.prepare(`
     UPDATE play_history SET playedAt = ${now}, lastPlayedOrder = @order,
+      duration = CASE WHEN @duration > 0 THEN @duration ELSE duration END,
       ${historyFields.map(field => `${field} = CASE WHEN ${hasHistoryValue(field, `@${field}`, "@platform")} THEN @${field} ELSE ${field} END`).join(",\n      ")}
     WHERE id = @id
   `);
   const addHistory = db.transaction((record: PlayHistoryEntry) => {
     const existing = findHistoryRow.get(record) as { id: number } | undefined;
     const { value: order } = nextHistoryOrder.get(record.botId) as { value: number };
-    const values = { ...record, requestedBy: record.requestedBy ?? "", order };
+    const duration = typeof record.duration === "number" && Number.isFinite(record.duration) && record.duration > 0 ? record.duration : 0;
+    const values = { ...record, duration, requestedBy: record.requestedBy ?? "", order };
     if (existing) refreshHistory.run({ ...values, id: existing.id });
     else insertHistory.run(values);
   });
@@ -642,7 +671,7 @@ export function createDatabase(dbPath: string): BotDatabase {
       )
       ORDER BY ${historyOrder("history.")} DESC, history.id DESC LIMIT ?
     )
-    SELECT latest.id, latest.botId, latest.songId, latest.platform, latest.playedAt,
+    SELECT latest.id, latest.botId, latest.songId, latest.platform, latest.playedAt, latest.duration,
       ${projectedFields.join(",")}
     FROM latest ORDER BY ${historyOrder("latest.")} DESC, latest.id DESC
   `);

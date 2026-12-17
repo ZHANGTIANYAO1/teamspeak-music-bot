@@ -65,11 +65,11 @@ import SongCard from '../components/SongCard.vue';
 
 const store = usePlayerStore();
 const route = useRoute();
-const { can, guestCan } = useSession();
+const { guestCan } = useSession();
 
 // "Play all" loads + plays the whole collection (clears the queue). Members
 // need player.control; guests need the playCollection flag (issue #103).
-const canPlayAll = computed(() => can('player.control') || guestCan('playCollection'));
+const canPlayAll = computed(() => store.canUsePlayback('player.control') || guestCan('playCollection'));
 
 import { Song } from '../stores/player.js';
 

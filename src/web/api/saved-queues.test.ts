@@ -29,7 +29,10 @@ function mount(enabled: boolean, opts: { queue?: unknown[] } = {}) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    (req as unknown as { user: unknown }).user = { id: "u1", username: "alice", role: "member" };
+    req.user = {
+      id: "u1", username: "alice", role: "member",
+      capabilities: new Set(["player.control", "player.queue"]), bots: new Set(["b"]),
+    };
     next();
   });
   app.use(

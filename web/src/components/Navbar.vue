@@ -21,6 +21,7 @@
         <div class="bot-selector-btn static">
           <span class="bot-dot" :class="{ online: activeBot?.connected }" />
           <span class="bot-selector-name">{{ activeBot?.name ?? '专属机器人' }}</span>
+          <span v-if="hasTemporaryDj" class="scope-badge" title="该机器人已授予你临时 DJ 权限">DJ</span>
           <span v-if="activeBot?.playing && !activeBot?.paused" class="bot-state-mini playing">▶</span>
           <span v-else-if="activeBot?.paused" class="bot-state-mini paused">⏸</span>
           <span class="scope-badge">专属模式</span>
@@ -34,6 +35,7 @@
         <button class="bot-selector-btn" @click="dropdownOpen = !dropdownOpen">
           <span class="bot-dot" :class="{ online: activeBot?.connected }" />
           <span class="bot-selector-name">{{ activeBot?.name ?? '选择机器人' }}</span>
+          <span v-if="hasTemporaryDj" class="scope-badge" title="该机器人已授予你临时 DJ 权限">DJ</span>
           <span v-if="activeBot?.playing && !activeBot?.paused" class="bot-state-mini playing">▶</span>
           <span v-else-if="activeBot?.paused" class="bot-state-mini paused">⏸</span>
           <Icon icon="mdi:chevron-down" class="bot-chevron" :class="{ rotated: dropdownOpen }" />
@@ -57,7 +59,7 @@
             </div>
             <div class="bot-card-controls">
               <button
-                v-if="bot.connected"
+                v-if="session.can('bot.manage') && bot.connected"
                 class="bot-ctrl-btn danger"
                 :disabled="togglingBots[bot.id]"
                 @click.stop="togglePower(bot)"
@@ -65,7 +67,7 @@
                 <Icon icon="mdi:link-off" /> 断开
               </button>
               <button
-                v-else
+                v-else-if="session.can('bot.manage')"
                 class="bot-ctrl-btn primary"
                 :disabled="togglingBots[bot.id]"
                 @click.stop="togglePower(bot)"
@@ -73,25 +75,26 @@
                 <Icon icon="mdi:link-variant" /> 连接
               </button>
               <button
-                v-if="bot.playing || bot.paused"
+                v-if="canBotTransport(bot.id) && bot.playing && !bot.paused"
                 class="bot-ctrl-btn"
                 :disabled="!bot.connected"
-                @click.stop="store.pause()"
+                @click.stop="runBotAction(bot.id, 'pause')"
               >
                 <Icon icon="mdi:stop" /> 停止
               </button>
               <button
-                v-else
+                v-else-if="canBotTransport(bot.id)"
                 class="bot-ctrl-btn"
                 :disabled="!bot.connected"
-                @click.stop="store.resume()"
+                @click.stop="runBotAction(bot.id, 'resume')"
               >
                 <Icon icon="mdi:play" /> 播放
               </button>
               <button
+                v-if="session.canUsePlayback('player.control', bot.id) || session.guestCan('skip')"
                 class="bot-ctrl-btn"
                 :disabled="!bot.connected || (!bot.playing && !bot.paused)"
-                @click.stop="store.next()"
+                @click.stop="runBotAction(bot.id, 'next')"
                 title="下一首"
               >
                 <Icon icon="mdi:skip-next" />
@@ -162,6 +165,7 @@ async function onLogout() {
 // sees all bots) is constrained, or if the list ever isn't pre-filtered.
 const controllableBots = computed(() => store.bots.filter((b) => canControlBot(b.id)));
 const activeBot = computed(() => store.activeBot);
+const hasTemporaryDj = computed(() => session.hasTemporaryDjFor(store.activeBotId));
 // The bots shown in the selector are the INTERSECTION of the permission
 // allow-list (controllableBots) and the dedicated-link scope: while scoped the
 // selector is locked to the single scoped bot, otherwise the full controllable
@@ -187,6 +191,20 @@ const linkDialog = reactive({
 function selectBot(id: string) {
   store.setActiveBotId(id);
   dropdownOpen.value = false;
+}
+
+function canBotTransport(id: string) {
+  return session.canUsePlayback('player.control', id) || session.guestCan('transport');
+}
+
+async function runBotAction(id: string, action: 'pause' | 'resume' | 'next') {
+  selectBot(id);
+  if (store.activeBotId !== id) return;
+  try {
+    await store[action]();
+  } catch {
+    store.notify('播放操作失败', 'error');
+  }
 }
 
 // Leave dedicated-link mode. Clear scope BEFORE navigating so the router guard

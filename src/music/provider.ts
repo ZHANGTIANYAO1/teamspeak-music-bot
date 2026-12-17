@@ -211,6 +211,11 @@ export interface SearchResult {
   artists?: Artist[];
 }
 
+export interface SearchOptions {
+  /** Distinguish an unavailable source from an empty result in aggregate search. */
+  reportFailures?: boolean;
+}
+
 export interface QrCodeResult {
   qrUrl: string;
   qrImg?: string; // base64 data URL of QR image
@@ -233,7 +238,7 @@ export interface SongUrlRequestOptions {
 export interface MusicProvider {
   readonly platform: Platform;
 
-  search(query: string, limit?: number, offset?: number): Promise<SearchResult>;
+  search(query: string, limit?: number, offset?: number, options?: SearchOptions): Promise<SearchResult>;
   getSongUrl(songId: string, quality?: string, options?: SongUrlRequestOptions): Promise<SongUrlResult | null>;
   setQuality(quality: string): void;
   getQuality(): string;

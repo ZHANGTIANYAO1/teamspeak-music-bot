@@ -62,7 +62,9 @@
 
     <!-- 最近播放 -->
     <section class="section">
-      <h2 class="section-title">最近播放</h2>
+      <h2 class="section-title">最近播放
+        <RouterLink class="history-link" to="/history">播放历史与回顾 <Icon icon="mdi:chevron-right" /></RouterLink>
+      </h2>
       <div v-if="historyLoading" class="loading">加载中...</div>
       <div v-else-if="history.length === 0" class="empty">暂无播放记录</div>
       <div v-else class="song-list">
@@ -137,6 +139,15 @@ onMounted(async () => {
 </script>
 
 <style lang="scss" scoped>
+.history-link {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-primary);
+}
+
 .page-title {
   font-size: var(--fs-hero);
   font-weight: var(--fw-bold);

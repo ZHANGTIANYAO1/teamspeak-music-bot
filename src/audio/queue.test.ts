@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { PlayQueue, type QueuedSong, PlayMode } from "./queue.js";
+import { PlayQueue, queueRequesterKey, withQueueRequester, type QueuedSong, PlayMode } from "./queue.js";
 
 function makeSong(id: string, name: string = id): QueuedSong {
   return {
@@ -13,6 +13,58 @@ function makeSong(id: string, name: string = id): QueuedSong {
     duration: 240,
   };
 }
+
+describe("optional fair queue", () => {
+  const key = (name: string) => queueRequesterKey("teamspeak", name);
+  const track = (id: string, uid: string, label = uid) => withQueueRequester(makeSong(id), label, key(uid));
+  const ids = (queue: PlayQueue) => queue.list().map(song => song.id);
+
+  it("keeps insertion order by default and a different requester goes next when enabled", () => {
+    const queue = new PlayQueue();
+    queue.addMany([track("a1", "A"), track("a2", "A"), track("a3", "A"), track("b1", "B")]);
+    queue.play();
+    expect(ids(queue)).toEqual(["a1", "a2", "a3", "b1"]);
+    queue.setFair(true);
+    expect(ids(queue)).toEqual(["a1", "b1", "a2", "a3"]);
+    expect(queue.current()?.id).toBe("a1");
+    expect(queue.add(track("b2", "B"))).toBe(3);
+    expect(ids(queue)).toEqual(["a1", "b1", "a2", "b2", "a3"]);
+    expect(queue.add(track("c1", "C"))).toBe(2);
+    expect(ids(queue)).toEqual(["a1", "b1", "c1", "a2", "b2", "a3"]);
+  });
+
+  it("prioritizes explicit insertions and restores principals without exposing them", () => {
+    const queue = new PlayQueue();
+    queue.setFair(true);
+    queue.addMany([track("a1", "uid-only-A", "Same"), track("a2", "uid-only-A", "Same")]);
+    queue.play();
+    queue.addNext(track("manual", "uid-only-A", "Renamed"));
+    queue.add(track("b1", "uid-only-B", "Same"));
+    expect(ids(queue)).toEqual(["a1", "manual", "b1", "a2"]);
+    expect(JSON.stringify(queue.list())).not.toMatch(/queueRequesterKey|queuePriority|uid-only/);
+    const stored = JSON.stringify(queue.snapshot());
+    expect(stored).toContain(key("uid-only-A"));
+    expect(stored).not.toContain("uid-only");
+
+    const restored = new PlayQueue();
+    restored.setFair(true);
+    restored.restore(JSON.parse(stored));
+    restored.add(track("b2", "uid-only-B", "Renamed B"));
+    expect(ids(restored)).toEqual(["a1", "manual", "b1", "a2", "b2"]);
+    expect(restored.next()?.id).toBe("manual");
+    expect(restored.next()?.id).toBe("b1");
+  });
+
+  it("shares one visitor turn and leaves separate authenticated identities independent", () => {
+    const queue = new PlayQueue();
+    queue.setFair(true);
+    const guestKey = queueRequesterKey("guest");
+    queue.addMany(["g1", "g2", "g3"].map(id => withQueueRequester(makeSong(id), "游客", guestKey)));
+    queue.play();
+    queue.add(withQueueRequester(makeSong("u1"), "游客", queueRequesterKey("web", "admin-a")));
+    expect(ids(queue)).toEqual(["g1", "u1", "g2", "g3"]);
+  });
+});
 
 describe("PlayQueue", () => {
   let queue: PlayQueue;

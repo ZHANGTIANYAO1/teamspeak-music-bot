@@ -1,8 +1,12 @@
 import { Router } from "express";
+import { queueRequesterKey } from "../../audio/queue.js";
 import type { BotDatabase } from "../../data/database.js";
 import { SHARED_QUEUE_OWNER } from "../../data/database.js";
+import { readRoomSettings } from "../../data/room-settings.js";
 import type { BotManager } from "../../bot/manager.js";
 import type { Logger } from "../../logger.js";
+import { canUseBotPlayback } from "../middleware/authorize.js";
+import { hasBotAccess } from "../middleware/requirePermission.js";
 
 /**
  * The /api/saved-queues router (Feature 1, #119). Named save/load of queues,
@@ -48,6 +52,10 @@ export function createSavedQueuesRouter(
       res.status(400).json({ error: "botId and name are required" });
       return;
     }
+    if (!hasBotAccess(req.user!, botId)) {
+      res.status(403).json({ error: "forbidden" });
+      return;
+    }
     const bot = botManager.getBot(botId);
     if (!bot) {
       res.status(404).json({ error: "bot not found" });
@@ -85,6 +93,12 @@ export function createSavedQueuesRouter(
       res.status(400).json({ error: "invalid id/botId" });
       return;
     }
+    const loadMode = mode === "append" ? "append" : "replace";
+    if (!canUseBotPlayback(req.user!, "player.queue", botId)
+      || (loadMode === "replace" && !canUseBotPlayback(req.user!, "player.control", botId))) {
+      res.status(403).json({ error: "forbidden" });
+      return;
+    }
     const sq = database.getSavedQueue(id);
     if (!sq || (sq.ownerId !== userId && sq.ownerId !== SHARED_QUEUE_OWNER)) {
       res.status(404).json({ error: "not found" });
@@ -95,8 +109,8 @@ export function createSavedQueuesRouter(
       res.status(404).json({ error: "bot not found" });
       return;
     }
-    const loadMode = mode === "append" ? "append" : "replace";
-    await bot.loadSavedQueue(sq.songs, loadMode, username || "游客");
+    await bot.loadSavedQueue(sq.songs, loadMode, username || "游客",
+      req.user!.role === "guest" ? queueRequesterKey("guest") : queueRequesterKey("web", userId));
     res.json({ ok: true, loaded: sq.songs.length, mode: loadMode });
   });
 
@@ -113,7 +127,13 @@ export function createSavedQueuesRouter(
       res.status(404).json({ error: "not found" });
       return;
     }
+    const rooms = database.db.prepare("SELECT botId FROM room_settings WHERE autoplayQueueId = ?")
+      .all(id) as { botId: string }[];
     database.deleteSavedQueue(id);
+    // ON DELETE SET NULL handles persistence. Cancel pending playback for the same rooms too.
+    for (const { botId } of rooms) {
+      botManager.getBot(botId)?.updateRoomSettings(readRoomSettings(database, botId));
+    }
     logger.info({ userId, id }, "saved queue deleted");
     res.json({ ok: true });
   });

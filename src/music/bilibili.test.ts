@@ -36,6 +36,13 @@ describe("BiliBiliProvider.search pagination", () => {
     await p.search("hello", 20);
     expect(searchParams(get).page).toBe("1");
   });
+
+  it("reports an application-level rejection only when aggregate search asks for failures", async () => {
+    const { p, get } = mockProvider();
+    get.mockResolvedValue({ data: { code: -412 } });
+    await expect(p.search("hello")).resolves.toMatchObject({ songs: [] });
+    await expect(p.search("hello", 20, 0, { reportFailures: true })).rejects.toThrow("Bilibili search failed");
+  });
 });
 
 describe("BiliBiliProvider multi-P support", () => {

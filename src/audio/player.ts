@@ -86,7 +86,12 @@ export function cleanupTempDir(dir: string): void {
   }
 }
 
-export function buildFfmpegArgs(url: string, seekSeconds: number, httpHeaders?: PlaybackHttpHeaders): string[] {
+export function buildFfmpegArgs(
+  url: string,
+  seekSeconds: number,
+  httpHeaders?: PlaybackHttpHeaders,
+  loudnessNormalization = false,
+): string[] {
   const args: string[] = ["-nostats"];
   let httpHostname: string | null = null;
   try {
@@ -125,9 +130,11 @@ export function buildFfmpegArgs(url: string, seekSeconds: number, httpHeaders?: 
   if (isHttp) {
     args.push("-reconnect", "1");
     if (!finiteProviderStream) {
-      // Some CDNs close the connection before the song is over (#89).
-      // For finite library files, a real EOF must reach the player promptly.
-      args.push("-reconnect_at_eof", "1", "-reconnect_streamed", "1");
+      // Only Bilibili's long CDN streams need recovery on premature EOF (#89).
+      // Reconnecting on normal EOF replays finite files on non-Range servers
+      // and keeps loudnorm from flushing its final frames to the queue.
+      if (isBilibili) args.push("-reconnect_at_eof", "1");
+      args.push("-reconnect_streamed", "1");
     }
     args.push(
       "-reconnect_delay_max", "30",
@@ -144,6 +151,9 @@ export function buildFfmpegArgs(url: string, seekSeconds: number, httpHeaders?: 
   args.push("-i", url);
   // Output-side seek (after -i): works on CDNs that reject Range/keyframe seeks (NetEase music.126.net).
   if (seekSeconds > 0 && !inputSideSeek) args.push("-ss", String(seekSeconds));
+  // One-pass EBU R128 measurement and correction keeps streaming playback possible.
+  // loudnorm oversamples internally; the PCM output still matches the Opus frame clock.
+  if (loudnessNormalization) args.push("-af", "loudnorm=I=-16:TP=-1.5:LRA=11");
   args.push("-f", "s16le", "-ar", "48000", "-ac", "2", "-acodec", "pcm_s16le", "-");
 
   return args;
@@ -203,6 +213,7 @@ export class AudioPlayer extends EventEmitter {
   private encoder: Encoder;
   private state: PlayerState = "idle";
   private volume = 75;
+  private loudnessNormalization = false;
   /**
    * A transient gain envelope layered on top of the persisted user volume.
    * Voice ducking drives this value; keeping it separate means a temporary
@@ -271,6 +282,11 @@ export class AudioPlayer extends EventEmitter {
     this.logger = logger;
   }
 
+  /** Applies to newly opened FFmpeg inputs. The current playback process keeps its filter. */
+  setLoudnessNormalization(enabled: boolean): void {
+    this.loudnessNormalization = enabled;
+  }
+
   play(url: string, seekSeconds = 0, songDuration = 0, httpHeaders?: PlaybackHttpHeaders): void {
     // 1. 停止当前所有播放，自增 sessionId 屏蔽旧回调 （
     this.stop(true);
@@ -298,7 +314,7 @@ export class AudioPlayer extends EventEmitter {
       return;
     }
 
-    const args = buildFfmpegArgs(url, seekSeconds, httpHeaders);
+    const args = buildFfmpegArgs(url, seekSeconds, httpHeaders, this.loudnessNormalization);
 
     const ffmpegBin = getFfmpegCommand();
     this.ffmpeg = spawn(ffmpegBin, args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -442,7 +458,7 @@ export class AudioPlayer extends EventEmitter {
       return;
     }
 
-    const args = buildFfmpegArgs(tempFile, seekSeconds);
+    const args = buildFfmpegArgs(tempFile, seekSeconds, undefined, this.loudnessNormalization);
     const ffmpegBin = getFfmpegCommand();
     this.ffmpeg = spawn(ffmpegBin, args, { stdio: ["ignore", "pipe", "pipe"] });
     const child = this.ffmpeg;

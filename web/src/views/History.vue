@@ -5,6 +5,14 @@
       返回
     </button>
     <h1 class="page-title">播放历史</h1>
+    <nav class="history-tabs" aria-label="听歌记录">
+      <button :aria-pressed="mode === 'history'" @click="mode = 'history'">最近播放</button>
+      <button :aria-pressed="mode === 'recap'" @click="mode = 'recap'">本场回顾</button>
+      <button v-if="!isGuest" :aria-pressed="mode === 'smart'" @click="mode = 'smart'">智能歌单</button>
+    </nav>
+    <ListeningTools v-if="store.activeBotId && mode !== 'history' && (mode !== 'smart' || !isGuest)"
+      :key="store.activeBotId + ':' + mode" :bot-id="store.activeBotId" :mode="mode" />
+    <template v-else>
 
     <p v-if="error" class="history-error" role="alert">{{ error }}</p>
     <div v-if="loading" class="loading">加载中...</div>
@@ -68,6 +76,7 @@
         </div>
       </div>
     </template>
+    </template>
   </div>
 </template>
 
@@ -80,7 +89,9 @@ import { useSession } from '../composables/useSession.js';
 import SongCard from '../components/SongCard.vue';
 
 const store = usePlayerStore();
-const { can, guestCan } = useSession();
+import ListeningTools from '../components/ListeningTools.vue';
+const { can, guestCan, isGuest } = useSession();
+const mode = ref<'history' | 'recap' | 'smart'>('history');
 
 import { Song } from '../stores/player.js';
 
@@ -173,6 +184,14 @@ onMounted(async () => {
 </script>
 
 <style lang="scss" scoped>
+.history-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 22px;
+  button { background: var(--bg-secondary); border-radius: 20px; padding: 9px 14px; color: inherit; font-size: 14px; }
+  button[aria-pressed="true"] { background: var(--color-primary); color: white; }
+}
 .back-btn {
   display: flex;
   align-items: center;
