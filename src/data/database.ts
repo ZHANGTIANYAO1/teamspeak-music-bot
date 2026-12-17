@@ -179,7 +179,7 @@ export interface BotDatabase {
   db: Database.Database;
   addPlayHistory(entry: PlayHistoryEntry): void;
   getPlayHistory(botId: string, limit: number): PlayHistoryRecord[];
-  /** Deletes the given history rows (by primary key) for one bot. Returns affected rows. */
+  /** Deletes the selected songs and their legacy repeats for one bot. Returns songs removed. */
   deletePlayHistory(botId: string, ids: number[]): number;
   /** Deletes every history row of one bot. Returns affected rows. */
   clearPlayHistory(botId: string): number;
@@ -321,25 +321,17 @@ function migrateSchema(db: Database.Database): void {
     db.exec("ALTER TABLE play_history ADD COLUMN requestedBy TEXT NOT NULL DEFAULT ''");
   }
 
-  // Older builds appended a row on every playback, so one track could occupy
-  // dozens of history entries. Collapse those duplicates once (keeping the
-  // newest row of each song), then let the unique index keep history at one
-  // row per song from here on.
-  const hasSongIndex = db
-    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_play_history_song'")
-    .get();
-  if (!hasSongIndex) {
-    db.exec(`
-      DELETE FROM play_history
-      WHERE id NOT IN (
-        SELECT MAX(id) FROM play_history GROUP BY botId, songId, platform
-      )
-    `);
-    db.exec(`
-      CREATE UNIQUE INDEX idx_play_history_song
-      ON play_history (botId, songId, platform)
-    `);
+  // NULL retains legacy order by row id. Updated rows have their own order,
+  // independent of clock adjustments or two plays sharing a millisecond.
+  if (!historyColNames.includes("lastPlayedOrder")) {
+    db.exec("ALTER TABLE play_history ADD COLUMN lastPlayedOrder INTEGER");
   }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_play_history_order ON play_history (botId, ${historyOrder()} DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_play_history_identity ON play_history (
+      botId, platform, ${historySongKey()}, ${historyOrder()} DESC, id DESC
+    );
+  `);
 }
 
 function initTables(db: Database.Database): void {
@@ -565,46 +557,98 @@ export function ensureGuestUser(db: Database.Database): void {
   ).run(GUEST_USER_ID, GUEST_USERNAME, now, now);
 }
 
+// Keep provider IDs separate from inferred identity. A blank ID with too
+// little metadata remains an independent history entry.
+function historySongKey(prefix = ""): string {
+  return `CASE
+    WHEN TRIM(${prefix}songId) <> '' THEN json_array('id', ${prefix}songId)
+    WHEN TRIM(${prefix}songName) <> '' AND (TRIM(${prefix}artist) <> '' OR TRIM(${prefix}album) <> '')
+      THEN json_array('metadata', ${prefix}songName, ${prefix}artist, ${prefix}album)
+  END`;
+}
+
+function historyOrder(prefix = ""): string {
+  return `COALESCE(${prefix}lastPlayedOrder, ${prefix}id)`;
+}
+
+const historyFields = ["songName", "artist", "album", "coverUrl", "requestedBy"] as const;
+type HistoryField = typeof historyFields[number];
+
+function hasHistoryValue(field: HistoryField, value: string, platform: string): string {
+  const nonempty = `TRIM(${value}) <> ''`;
+  // Kugou uses these placeholders when the lookup returns only a track ID.
+  if (field === "songName" || field === "artist") {
+    const placeholder = field === "songName" ? "未知歌曲" : "未知歌手";
+    return `${nonempty} AND (${platform} <> 'kugou' OR ${value} <> '${placeholder}')`;
+  }
+  return nonempty;
+}
+
 export function createDatabase(dbPath: string): BotDatabase {
   const db = new Database(dbPath);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
   initTables(db);
-  migrateSchema(db);
+  db.transaction(() => migrateSchema(db)).immediate();
   backfillMemberPermissions(db);
   ensureGuestUser(db);
 
-  // One row per song: replaying a track refreshes its metadata and play time
-  // instead of appending a duplicate entry. playedAt carries milliseconds so a
-  // replay always sorts ahead of tracks started earlier in the same second
-  // ("2026-12-06 23:45:02" style timestamps still compare correctly because
-  // the plain form is a prefix of the fractional one).
-  //
-  // Text columns only move forward when the incoming value is non-empty. A
-  // replay reached through an id lookup can carry a stub Song (qq.ts returns an
-  // empty name/artist when its detail endpoints fail), and an unconditional
-  // overwrite would blank out metadata the earlier play already captured.
-  // requestedBy follows the same rule: auto-advance replays carry no requester.
+  const now = "strftime('%Y-%m-%d %H:%M:%f', 'now')";
+  const nextHistoryOrder = db.prepare(`
+    SELECT COALESCE(MAX(${historyOrder()}), 0) + 1 AS value FROM play_history WHERE botId = ?
+  `);
+  const findHistoryRow = db.prepare(`
+    WITH incoming(songId, songName, artist, album) AS (VALUES (@songId, @songName, @artist, @album))
+    SELECT history.id FROM play_history AS history
+    WHERE history.botId = @botId AND history.platform = @platform
+      AND ${historySongKey("history.")} = (SELECT ${historySongKey("incoming.")} FROM incoming)
+    ORDER BY ${historyOrder("history.")} DESC, history.id DESC LIMIT 1
+  `);
   const insertHistory = db.prepare(`
-    INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl, requestedBy, playedAt)
-    VALUES (@botId, @songId, @songName, @artist, @album, @platform, @coverUrl, @requestedBy, strftime('%Y-%m-%d %H:%M:%f', 'now'))
-    ON CONFLICT(botId, songId, platform) DO UPDATE SET
-      songName = CASE WHEN excluded.songName <> '' THEN excluded.songName ELSE songName END,
-      artist = CASE WHEN excluded.artist <> '' THEN excluded.artist ELSE artist END,
-      album = CASE WHEN excluded.album <> '' THEN excluded.album ELSE album END,
-      coverUrl = CASE WHEN excluded.coverUrl <> '' THEN excluded.coverUrl ELSE coverUrl END,
-      requestedBy = CASE WHEN excluded.requestedBy <> '' THEN excluded.requestedBy ELSE requestedBy END,
-      playedAt = excluded.playedAt
+    INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl, requestedBy, playedAt, lastPlayedOrder)
+    VALUES (@botId, @songId, @songName, @artist, @album, @platform, @coverUrl, @requestedBy, ${now}, @order)
   `);
+  const refreshHistory = db.prepare(`
+    UPDATE play_history SET playedAt = ${now}, lastPlayedOrder = @order,
+      ${historyFields.map(field => `${field} = CASE WHEN ${hasHistoryValue(field, `@${field}`, "@platform")} THEN @${field} ELSE ${field} END`).join(",\n      ")}
+    WHERE id = @id
+  `);
+  const addHistory = db.transaction((record: PlayHistoryEntry) => {
+    const existing = findHistoryRow.get(record) as { id: number } | undefined;
+    const { value: order } = nextHistoryOrder.get(record.botId) as { value: number };
+    const values = { ...record, requestedBy: record.requestedBy ?? "", order };
+    if (existing) refreshHistory.run({ ...values, id: existing.id });
+    else insertHistory.run(values);
+  });
 
-  // playedAt leads the ordering because a replayed song keeps its original row
-  // id - id order alone would leave it stuck at its first-play position. The id
-  // fallback keeps same-second inserts deterministic.
+  // Legacy plays stay on disk. Show the newest row of each group, borrowing
+  // useful fields from older plays when the newest row contains only a stub.
+  const sameSong = (a: string, b: string) =>
+    `${a}.botId = ${b}.botId AND ${a}.platform = ${b}.platform AND ${historySongKey(`${a}.`)} = ${historySongKey(`${b}.`)}`;
+  const projectedFields = historyFields.map(field => `
+    CASE WHEN ${hasHistoryValue(field, `latest.${field}`, "latest.platform")} THEN latest.${field}
+      ELSE COALESCE((
+        SELECT previous.${field} FROM play_history AS previous
+        WHERE ${sameSong("previous", "latest")} AND ${hasHistoryValue(field, `previous.${field}`, "previous.platform")}
+        ORDER BY ${historyOrder("previous.")} DESC, previous.id DESC LIMIT 1
+      ), latest.${field}) END AS ${field}`);
   const selectHistory = db.prepare(`
-    SELECT * FROM play_history WHERE botId = ? ORDER BY playedAt DESC, id DESC LIMIT ?
+    WITH latest AS (
+      SELECT history.* FROM play_history AS history
+      WHERE history.botId = ? AND NOT EXISTS (
+        SELECT 1 FROM play_history AS newer
+        WHERE ${sameSong("newer", "history")}
+          AND (${historyOrder("newer.")}, newer.id) > (${historyOrder("history.")}, history.id)
+      )
+      ORDER BY ${historyOrder("history.")} DESC, history.id DESC LIMIT ?
+    )
+    SELECT latest.id, latest.botId, latest.songId, latest.platform, latest.playedAt,
+      ${projectedFields.join(",")}
+    FROM latest ORDER BY ${historyOrder("latest.")} DESC, latest.id DESC
   `);
 
-  // botId is part of every predicate so one bot can never delete another bot's rows.
+  const selectHistoryTarget = db.prepare(`SELECT platform, ${historySongKey()} AS songKey FROM play_history WHERE botId = ? AND id = ?`);
+  const deleteHistoryGroup = db.prepare(`DELETE FROM play_history WHERE botId = ? AND platform = ? AND ${historySongKey()} = ?`);
   const deleteHistoryRow = db.prepare("DELETE FROM play_history WHERE botId = ? AND id = ?");
   const deleteHistoryAll = db.prepare("DELETE FROM play_history WHERE botId = ?");
 
@@ -873,12 +917,8 @@ export function createDatabase(dbPath: string): BotDatabase {
     db,
 
     addPlayHistory(record) {
-      // A few providers hand back a track with no id when a metadata field is
-      // missing. Keying those on "" would fold every id-less track into one
-      // history row, so fall back to a title-derived key that stays stable
-      // across replays of the same track.
-      const songId = record.songId || `title:${record.songName}|${record.artist}`;
-      insertHistory.run({ ...record, songId, requestedBy: record.requestedBy ?? "" });
+      // Reserve the write lock before looking up the representative and order.
+      addHistory.immediate(record);
     },
 
     getPlayHistory(botId, limit) {
@@ -886,15 +926,19 @@ export function createDatabase(dbPath: string): BotDatabase {
     },
 
     deletePlayHistory(botId, ids) {
-      let deleted = 0;
       // Single transaction: either the whole selection goes away or nothing does.
-      const tx = db.transaction((list: number[]) => {
-        for (const id of list) {
-          deleted += deleteHistoryRow.run(botId, id).changes;
+      const remove = db.transaction(() => {
+        let deleted = 0;
+        for (const id of ids) {
+          const target = selectHistoryTarget.get(botId, id) as { platform: string; songKey: string | null } | undefined;
+          if (!target) continue;
+          if (target.songKey === null) deleteHistoryRow.run(botId, id);
+          else deleteHistoryGroup.run(botId, target.platform, target.songKey);
+          deleted++;
         }
+        return deleted;
       });
-      tx(ids);
-      return deleted;
+      return remove.immediate();
     },
 
     clearPlayHistory(botId) {

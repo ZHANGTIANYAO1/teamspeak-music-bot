@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createDatabase, SHARED_QUEUE_OWNER, type BotDatabase, type BotInstance, type PlayHistoryEntry } from "./database.js";
 import { createUserStore, GUEST_USER_ID } from "./users.js";
@@ -127,7 +128,7 @@ describe("database", () => {
     expect(history[0].requestedBy).toBe("user8");
   });
 
-  it("keeps id-less tracks apart instead of merging them into one row", async () => {
+  it("keeps id-less tracks apart without returning synthetic provider IDs", () => {
     // QQ and YouTube can both omit the id when a metadata field is missing.
     const base: PlayHistoryEntry = {
       botId: "bot1",
@@ -140,17 +141,26 @@ describe("database", () => {
     };
 
     botDb.addPlayHistory(base);
-    // Distinct millisecond stamps keep the ordering assertion deterministic;
-    // real plays are minutes apart.
-    await new Promise((r) => setTimeout(r, 15));
     botDb.addPlayHistory({ ...base, songName: "Second" });
-    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory({ ...base, songId: "title:First|Unknown", songName: "Real provider ID" });
     botDb.addPlayHistory(base);
 
     const history = botDb.getPlayHistory("bot1", 10);
-    expect(history.map((r) => r.songName).sort()).toEqual(["First", "Second"]);
-    // The first track keeps the latest play time despite sharing the empty id.
-    expect(history[0].songName).toBe("First");
+    expect(history.map(({ songName, songId }) => [songName, songId])).toEqual([
+      ["First", ""], ["Real provider ID", "title:First|Unknown"], ["Second", ""],
+    ]);
+  });
+
+  it("keeps same-name id-less songs from different albums and equivocal tracks separate", () => {
+    const base: PlayHistoryEntry = {
+      botId: "bot1", songId: "", songName: "Same title", artist: "Artist",
+      album: "Studio", platform: "youtube", coverUrl: "",
+    };
+    botDb.addPlayHistory(base);
+    botDb.addPlayHistory({ ...base, album: "Live" });
+    botDb.addPlayHistory({ ...base, songName: "", artist: "", album: "" });
+    botDb.addPlayHistory({ ...base, songName: "", artist: "", album: "" });
+    expect(botDb.getPlayHistory("bot1", 10).map(row => row.album)).toEqual(["", "", "Live", "Studio"]);
   });
 
   it("keeps the original requester when a replay has no requester", async () => {
@@ -204,7 +214,7 @@ describe("database", () => {
     expect(row.songName).toBe("Renamed Title");
   });
 
-  it("moves a replayed song back to the top of the history", async () => {
+  it("moves a replayed song back to the top even with identical timestamps", () => {
     const songA: PlayHistoryEntry = {
       botId: "bot1",
       songId: "a",
@@ -217,46 +227,76 @@ describe("database", () => {
     const songB: PlayHistoryEntry = { ...songA, songId: "b", songName: "Song B" };
 
     botDb.addPlayHistory(songA);
-    // Real plays are seconds apart; the gaps here keep the millisecond stamps
-    // distinct so the ordering assertion is deterministic.
-    await new Promise((r) => setTimeout(r, 15));
     botDb.addPlayHistory(songB);
     expect(botDb.getPlayHistory("bot1", 10)[0].songName).toBe("Song B");
-
-    await new Promise((r) => setTimeout(r, 15));
     botDb.addPlayHistory(songA);
+    botDb.db.exec("UPDATE play_history SET playedAt = '2026-12-17 12:45:00.000'");
 
     const history = botDb.getPlayHistory("bot1", 10);
     expect(history).toHaveLength(2);
     expect(history[0].songName).toBe("Song A");
   });
 
-  it("collapses duplicated rows created by older builds", () => {
+  it("preserves existing play records on reopen and deletes all of a selected song's rows together", () => {
     const dir = mkdtempSync(join(tmpdir(), "tsbot-history-"));
     const file = join(dir, "bot.db");
     try {
       // Seed a pre-fix database: same song inserted four times, no unique index.
-      const seeded = createDatabase(file);
-      seeded.db.exec("DROP INDEX IF EXISTS idx_play_history_song");
-      const insert = seeded.db.prepare(
-        "INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl) VALUES (?, ?, ?, '', '', ?, '')"
+      const seeded = new Database(file);
+      seeded.exec(`CREATE TABLE play_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, botId TEXT NOT NULL, songId TEXT NOT NULL,
+        songName TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, platform TEXT NOT NULL,
+        coverUrl TEXT NOT NULL, requestedBy TEXT NOT NULL DEFAULT '',
+        playedAt TEXT NOT NULL DEFAULT (datetime('now'))
+      )`);
+      const insert = seeded.prepare(
+        "INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl, requestedBy) VALUES (?, ?, ?, '', '', ?, '', ?)"
       );
-      for (let i = 0; i < 4; i += 1) insert.run("bot1", "legacy", `Old ${i}`, "netease");
-      insert.run("bot1", "other", "Other", "netease");
+      insert.run("bot1", "legacy", "Known title", "netease", "alice");
+      insert.run("bot1", "legacy", "", "netease", "");
+      insert.run("bot1", "legacy", "Different provider", "qq", "bob");
+      insert.run("bot2", "legacy", "Different bot", "netease", "bob");
+      const totalRows = "SELECT count(*) AS count FROM play_history";
+      const legacyRows = "SELECT id, songName, requestedBy, playedAt FROM play_history ORDER BY id";
+      const before = seeded.prepare(legacyRows).all();
       seeded.close();
 
-      // Reopening runs the migration, which folds the duplicates away.
       const reopened = createDatabase(file);
       try {
         const rows = reopened.getPlayHistory("bot1", 10);
         expect(rows).toHaveLength(2);
-        expect(rows.find((r) => r.songId === "legacy")?.songName).toBe("Old 3");
+        const latest = rows.find(row => row.platform === "netease")!;
+        expect(latest).toMatchObject({ id: 2, songName: "Known title", requestedBy: "alice" });
+        expect(reopened.db.prepare(legacyRows).all()).toEqual(before);
+
+        const otherConnection = createDatabase(file);
+        try {
+          otherConnection.addPlayHistory({ ...latest, requestedBy: "carol" });
+          expect(reopened.getPlayHistory("bot1", 10)[0]).toMatchObject({ id: 2, requestedBy: "carol" });
+          expect(otherConnection.db.prepare(totalRows).get()).toEqual({ count: 4 });
+        } finally {
+          otherConnection.close();
+        }
+
+        expect(reopened.deletePlayHistory("bot1", [latest.id, 1, 4])).toBe(1);
+        expect(reopened.getPlayHistory("bot1", 10).map(row => row.platform)).toEqual(["qq"]);
+        expect(reopened.db.prepare(totalRows).get()).toEqual({ count: 2 });
       } finally {
         reopened.close();
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("does not replace known Kugou metadata with detail placeholders", () => {
+    const entry: PlayHistoryEntry = {
+      botId: "bot1", songId: "hash|42|1", songName: "Known title", artist: "Known artist",
+      album: "Known album", platform: "kugou", coverUrl: "https://example.com/cover.jpg",
+    };
+    botDb.addPlayHistory(entry);
+    botDb.addPlayHistory({ ...entry, songName: "未知歌曲", artist: "未知歌手", album: " ", coverUrl: "" });
+    expect(botDb.getPlayHistory("bot1", 10)[0]).toMatchObject(entry);
   });
 
   it("saves and loads bot instances", () => {
