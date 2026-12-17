@@ -130,9 +130,11 @@ export function buildFfmpegArgs(
   if (isHttp) {
     args.push("-reconnect", "1");
     if (!finiteProviderStream) {
-      // Some CDNs close the connection before the song is over (#89).
-      // For finite library files, a real EOF must reach the player promptly.
-      args.push("-reconnect_at_eof", "1", "-reconnect_streamed", "1");
+      // Only Bilibili's long CDN streams need recovery on premature EOF (#89).
+      // Reconnecting on normal EOF replays finite files on non-Range servers
+      // and keeps loudnorm from flushing its final frames to the queue.
+      if (isBilibili) args.push("-reconnect_at_eof", "1");
+      args.push("-reconnect_streamed", "1");
     }
     args.push(
       "-reconnect_delay_max", "30",
