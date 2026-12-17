@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createDatabase, SHARED_QUEUE_OWNER, type BotDatabase, type BotInstance, type PlayHistoryEntry } from "./database.js";
 import { createUserStore, GUEST_USER_ID } from "./users.js";
@@ -100,6 +101,202 @@ describe("database", () => {
     expect(history[0].songName).toBe("Another Song");
     expect(history[1].songName).toBe("Test Song");
     expect(history[1].requestedBy).toBe("alice");
+  });
+
+  it("keeps one history row per song when the same track replays", () => {
+    const entry: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "song1",
+      songName: "Loop Song",
+      artist: "Loop Artist",
+      album: "Loop Album",
+      platform: "netease",
+      coverUrl: "https://example.com/loop.jpg",
+      requestedBy: "alice",
+    };
+    botDb.addPlayHistory(entry);
+    const firstId = botDb.getPlayHistory("bot1", 10)[0].id;
+
+    // Ten plays of the same track must still leave exactly one row behind.
+    for (let i = 0; i < 9; i += 1) {
+      botDb.addPlayHistory({ ...entry, requestedBy: `user${i}` });
+    }
+
+    const history = botDb.getPlayHistory("bot1", 10);
+    expect(history).toHaveLength(1);
+    expect(history[0].id).toBe(firstId);
+    expect(history[0].requestedBy).toBe("user8");
+  });
+
+  it("keeps id-less tracks apart without returning synthetic provider IDs", () => {
+    // QQ and YouTube can both omit the id when a metadata field is missing.
+    const base: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "",
+      songName: "First",
+      artist: "Unknown",
+      album: "",
+      platform: "youtube",
+      coverUrl: "",
+    };
+
+    botDb.addPlayHistory(base);
+    botDb.addPlayHistory({ ...base, songName: "Second" });
+    botDb.addPlayHistory({ ...base, songId: "title:First|Unknown", songName: "Real provider ID" });
+    botDb.addPlayHistory(base);
+
+    const history = botDb.getPlayHistory("bot1", 10);
+    expect(history.map(({ songName, songId }) => [songName, songId])).toEqual([
+      ["First", ""], ["Real provider ID", "title:First|Unknown"], ["Second", ""],
+    ]);
+  });
+
+  it("keeps same-name id-less songs from different albums and equivocal tracks separate", () => {
+    const base: PlayHistoryEntry = {
+      botId: "bot1", songId: "", songName: "Same title", artist: "Artist",
+      album: "Studio", platform: "youtube", coverUrl: "",
+    };
+    botDb.addPlayHistory(base);
+    botDb.addPlayHistory({ ...base, album: "Live" });
+    botDb.addPlayHistory({ ...base, songName: "", artist: "", album: "" });
+    botDb.addPlayHistory({ ...base, songName: "", artist: "", album: "" });
+    expect(botDb.getPlayHistory("bot1", 10).map(row => row.album)).toEqual(["", "", "Live", "Studio"]);
+  });
+
+  it("keeps the original requester when a replay has no requester", async () => {
+    const entry: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "auto",
+      songName: "Auto Song",
+      artist: "",
+      album: "",
+      platform: "netease",
+      coverUrl: "",
+      requestedBy: "alice",
+    };
+    botDb.addPlayHistory(entry);
+    await new Promise((r) => setTimeout(r, 15));
+    // Auto-advance replays carry no requester; it must not wipe alice.
+    botDb.addPlayHistory({ ...entry, requestedBy: undefined });
+    expect(botDb.getPlayHistory("bot1", 10)[0].requestedBy).toBe("alice");
+
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory({ ...entry, requestedBy: "bob" });
+    expect(botDb.getPlayHistory("bot1", 10)[0].requestedBy).toBe("bob");
+  });
+
+  it("does not blank out metadata when a replay carries a stub song", async () => {
+    // qq.ts returns an empty name/artist when its detail endpoints fail, so a
+    // play-by-id replay can arrive with no metadata at all.
+    const full: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "stub",
+      songName: "Real Title",
+      artist: "Real Artist",
+      album: "Real Album",
+      platform: "qq",
+      coverUrl: "https://example.com/cover.jpg",
+    };
+    botDb.addPlayHistory(full);
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory({ ...full, songName: "", artist: "", album: "", coverUrl: "" });
+
+    let row = botDb.getPlayHistory("bot1", 10)[0];
+    expect(row.songName).toBe("Real Title");
+    expect(row.artist).toBe("Real Artist");
+    expect(row.album).toBe("Real Album");
+    expect(row.coverUrl).toBe("https://example.com/cover.jpg");
+
+    // A later play with real metadata still refreshes the row.
+    await new Promise((r) => setTimeout(r, 15));
+    botDb.addPlayHistory({ ...full, songName: "Renamed Title" });
+    row = botDb.getPlayHistory("bot1", 10)[0];
+    expect(row.songName).toBe("Renamed Title");
+  });
+
+  it("moves a replayed song back to the top even with identical timestamps", () => {
+    const songA: PlayHistoryEntry = {
+      botId: "bot1",
+      songId: "a",
+      songName: "Song A",
+      artist: "",
+      album: "",
+      platform: "netease",
+      coverUrl: "",
+    };
+    const songB: PlayHistoryEntry = { ...songA, songId: "b", songName: "Song B" };
+
+    botDb.addPlayHistory(songA);
+    botDb.addPlayHistory(songB);
+    expect(botDb.getPlayHistory("bot1", 10)[0].songName).toBe("Song B");
+    botDb.addPlayHistory(songA);
+    botDb.db.exec("UPDATE play_history SET playedAt = '2026-12-17 12:45:00.000'");
+
+    const history = botDb.getPlayHistory("bot1", 10);
+    expect(history).toHaveLength(2);
+    expect(history[0].songName).toBe("Song A");
+  });
+
+  it("preserves existing play records on reopen and deletes all of a selected song's rows together", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tsbot-history-"));
+    const file = join(dir, "bot.db");
+    try {
+      // Seed a pre-fix database: same song inserted four times, no unique index.
+      const seeded = new Database(file);
+      seeded.exec(`CREATE TABLE play_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, botId TEXT NOT NULL, songId TEXT NOT NULL,
+        songName TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, platform TEXT NOT NULL,
+        coverUrl TEXT NOT NULL, requestedBy TEXT NOT NULL DEFAULT '',
+        playedAt TEXT NOT NULL DEFAULT (datetime('now'))
+      )`);
+      const insert = seeded.prepare(
+        "INSERT INTO play_history (botId, songId, songName, artist, album, platform, coverUrl, requestedBy) VALUES (?, ?, ?, '', '', ?, '', ?)"
+      );
+      insert.run("bot1", "legacy", "Known title", "netease", "alice");
+      insert.run("bot1", "legacy", "", "netease", "");
+      insert.run("bot1", "legacy", "Different provider", "qq", "bob");
+      insert.run("bot2", "legacy", "Different bot", "netease", "bob");
+      const totalRows = "SELECT count(*) AS count FROM play_history";
+      const legacyRows = "SELECT id, songName, requestedBy, playedAt FROM play_history ORDER BY id";
+      const before = seeded.prepare(legacyRows).all();
+      seeded.close();
+
+      const reopened = createDatabase(file);
+      try {
+        const rows = reopened.getPlayHistory("bot1", 10);
+        expect(rows).toHaveLength(2);
+        const latest = rows.find(row => row.platform === "netease")!;
+        expect(latest).toMatchObject({ id: 2, songName: "Known title", requestedBy: "alice" });
+        expect(reopened.db.prepare(legacyRows).all()).toEqual(before);
+
+        const otherConnection = createDatabase(file);
+        try {
+          otherConnection.addPlayHistory({ ...latest, requestedBy: "carol" });
+          expect(reopened.getPlayHistory("bot1", 10)[0]).toMatchObject({ id: 2, requestedBy: "carol" });
+          expect(otherConnection.db.prepare(totalRows).get()).toEqual({ count: 4 });
+        } finally {
+          otherConnection.close();
+        }
+
+        expect(reopened.deletePlayHistory("bot1", [latest.id, 1, 4])).toBe(1);
+        expect(reopened.getPlayHistory("bot1", 10).map(row => row.platform)).toEqual(["qq"]);
+        expect(reopened.db.prepare(totalRows).get()).toEqual({ count: 2 });
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not replace known Kugou metadata with detail placeholders", () => {
+    const entry: PlayHistoryEntry = {
+      botId: "bot1", songId: "hash|42|1", songName: "Known title", artist: "Known artist",
+      album: "Known album", platform: "kugou", coverUrl: "https://example.com/cover.jpg",
+    };
+    botDb.addPlayHistory(entry);
+    botDb.addPlayHistory({ ...entry, songName: "未知歌曲", artist: "未知歌手", album: " ", coverUrl: "" });
+    expect(botDb.getPlayHistory("bot1", 10)[0]).toMatchObject(entry);
   });
 
   it("saves and loads bot instances", () => {
