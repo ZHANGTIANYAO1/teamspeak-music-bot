@@ -23,6 +23,11 @@ describe("authorize", () => {
     expect(run({ role: "member", capabilities: new Set(["player.queue"]) }, { capability: "player.queue" }).next).toHaveBeenCalled();
     expect(run({ role: "member", capabilities: new Set() }, { capability: "player.queue" }).res.statusCode).toBe(403);
   });
+  it("denies room playback if the route has no bot parameter", () => {
+    const result = run({ role: "member", bots: "all", capabilities: new Set(["player.queue"]) },
+      { capability: "player.queue", roomPlayback: true });
+    expect(result.res.statusCode).toBe(403);
+  });
   it("guest passes only when its flag is enabled", () => {
     expect(run({ role: "guest", guest: { playNext: true } }, { capability: "player.control", guestFlag: "playNext" }).next).toHaveBeenCalled();
     expect(run({ role: "guest", guest: { playNext: false } }, { capability: "player.control", guestFlag: "playNext" }).res.statusCode).toBe(403);

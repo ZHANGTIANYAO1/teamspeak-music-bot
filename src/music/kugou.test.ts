@@ -246,4 +246,13 @@ describe("KugouProvider.search pagination", () => {
     await p.search("hello", 20);
     expect(searchParams(get).page).toBe(1);
   });
+
+  it("distinguishes a successful empty result from an unavailable search for aggregate callers", async () => {
+    const { p, get } = mockProvider();
+    get.mockResolvedValueOnce({ data: { status: 1, errcode: "0", data: { info: [] } } });
+    get.mockRejectedValue(new Error("Kugou unavailable"));
+    await expect(p.search("hello", 20, 0, { reportFailures: true })).resolves.toMatchObject({ songs: [] });
+    await expect(p.search("hello")).resolves.toMatchObject({ songs: [] });
+    await expect(p.search("hello", 20, 0, { reportFailures: true })).rejects.toThrow("Kugou unavailable");
+  });
 });

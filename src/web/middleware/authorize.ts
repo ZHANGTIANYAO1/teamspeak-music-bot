@@ -41,7 +41,7 @@ export function authorize<P = Record<string, string>>(opts: {
       return;
     }
     if (opts.capability) {
-      const botId = (req.params as Record<string, string | undefined>).botId;
+      const botId = opts.roomPlayback ? (req.params as Record<string, string | undefined>)?.botId : undefined;
       const allowed = opts.roomPlayback
         ? typeof botId === "string" && canUseBotPlayback(user, opts.capability, botId)
         : user.capabilities?.has(opts.capability);

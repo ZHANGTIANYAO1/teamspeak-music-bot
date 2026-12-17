@@ -207,6 +207,16 @@ describe("shared saved queue autoplay", () => {
     expect(bot.player.play).not.toHaveBeenCalled();
   });
 
+  it("starts the next shared track when the first is from a disabled source", async () => {
+    const { bot, station, ended } = fixture();
+    station.songs[0].platform = "youtube";
+    ended("clean-eof");
+    await flush();
+    expect(bot.provider.getSongUrl).toHaveBeenCalledTimes(1);
+    expect(bot.queue.current()?.id).toBe("second");
+    expect(bot.player.getState()).toBe("playing");
+  });
+
   it.each(["manual", "pause", "stop", "empty", "disconnect", "settings", "source"])(
     "cancels a pending fallback lookup on %s", async action => {
       const { bot, song, ended } = fixture();

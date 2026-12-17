@@ -59,7 +59,7 @@
             </div>
             <div class="bot-card-controls">
               <button
-                v-if="bot.connected"
+                v-if="session.can('bot.manage') && bot.connected"
                 class="bot-ctrl-btn danger"
                 :disabled="togglingBots[bot.id]"
                 @click.stop="togglePower(bot)"
@@ -67,7 +67,7 @@
                 <Icon icon="mdi:link-off" /> 断开
               </button>
               <button
-                v-else
+                v-else-if="session.can('bot.manage')"
                 class="bot-ctrl-btn primary"
                 :disabled="togglingBots[bot.id]"
                 @click.stop="togglePower(bot)"
@@ -75,25 +75,26 @@
                 <Icon icon="mdi:link-variant" /> 连接
               </button>
               <button
-                v-if="bot.playing || bot.paused"
+                v-if="canBotTransport(bot.id) && bot.playing && !bot.paused"
                 class="bot-ctrl-btn"
                 :disabled="!bot.connected"
-                @click.stop="store.pause()"
+                @click.stop="runBotAction(bot.id, 'pause')"
               >
                 <Icon icon="mdi:stop" /> 停止
               </button>
               <button
-                v-else
+                v-else-if="canBotTransport(bot.id)"
                 class="bot-ctrl-btn"
                 :disabled="!bot.connected"
-                @click.stop="store.resume()"
+                @click.stop="runBotAction(bot.id, 'resume')"
               >
                 <Icon icon="mdi:play" /> 播放
               </button>
               <button
+                v-if="session.canUsePlayback('player.control', bot.id) || session.guestCan('skip')"
                 class="bot-ctrl-btn"
                 :disabled="!bot.connected || (!bot.playing && !bot.paused)"
-                @click.stop="store.next()"
+                @click.stop="runBotAction(bot.id, 'next')"
                 title="下一首"
               >
                 <Icon icon="mdi:skip-next" />
@@ -190,6 +191,20 @@ const linkDialog = reactive({
 function selectBot(id: string) {
   store.setActiveBotId(id);
   dropdownOpen.value = false;
+}
+
+function canBotTransport(id: string) {
+  return session.canUsePlayback('player.control', id) || session.guestCan('transport');
+}
+
+async function runBotAction(id: string, action: 'pause' | 'resume' | 'next') {
+  selectBot(id);
+  if (store.activeBotId !== id) return;
+  try {
+    await store[action]();
+  } catch {
+    store.notify('播放操作失败', 'error');
+  }
 }
 
 // Leave dedicated-link mode. Clear scope BEFORE navigating so the router guard

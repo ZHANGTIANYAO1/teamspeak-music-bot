@@ -650,7 +650,7 @@ export class KugouProvider implements MusicProvider {
       const res = await this.mobileHttp.get("http://mobilecdn.kugou.com/api/v3/search/song", {
         params: { format: "json", keyword: q, page, pagesize: limit, showtype: 1 },
       });
-      if (options?.reportFailures && (res.data?.status === 0 || (res.data?.errcode ?? 0) !== 0)) {
+      if (options?.reportFailures && (res.data?.status === 0 || Number(res.data?.errcode ?? 0) !== 0)) {
         throw new Error("Kugou search failed");
       }
       const info = res.data?.data?.info as KugouRawSong[] | undefined;

@@ -260,6 +260,13 @@ describe("QQMusicProvider.search pagination", () => {
     expect(songCall![1].params.p).toBe(2);
   });
 
+  it("reports a failed primary and fallback to aggregate search, preserving legacy empty results", async () => {
+    mockGet.mockRejectedValue(new Error("QQ unavailable"));
+    const p = new QQMusicProvider("http://x");
+    await expect(p.search("hello")).resolves.toMatchObject({ songs: [] });
+    await expect(p.search("hello", 20, 0, { reportFailures: true })).rejects.toThrow("QQ unavailable");
+  });
+
   it("adds the singer sub-request (search_type 1) to the same musicu batch", async () => {
     musicuOk();
     const p = new QQMusicProvider("http://x");

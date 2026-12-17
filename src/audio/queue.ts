@@ -132,16 +132,19 @@ export class PlayQueue {
       if (group) group.push(index);
       else groups.set(key, [index]);
     }
-    if (groups.size < 2) return false;
+    if (groups.size < 2 && priorityTracks.every((index, offset) => index === start + offset)) return false;
 
     const lastPriority = priorityTracks.at(-1) ?? this.currentIndex;
     const lastRequester = this.songs[lastPriority]?.[requester];
-    const ordered = [...groups];
-    if (lastPriority >= 0 && ordered[0][0] === lastRequester) ordered.push(ordered.shift()!);
+    const previousGroup = groups.get(lastRequester);
+    if (lastPriority >= 0 && previousGroup) {
+      groups.delete(lastRequester);
+      groups.set(lastRequester, previousGroup);
+    }
     // Interleave each requester's first pending track, then each second
     // track, and so on. Preserve request order within each group.
     const rounds: number[][] = [];
-    for (const [, group] of ordered) {
+    for (const group of groups.values()) {
       group.forEach((index, round) => (rounds[round] ??= []).push(index));
     }
     const order = [...priorityTracks, ...rounds.flat()];

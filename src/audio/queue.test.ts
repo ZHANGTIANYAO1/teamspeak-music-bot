@@ -29,6 +29,8 @@ describe("optional fair queue", () => {
     expect(queue.current()?.id).toBe("a1");
     expect(queue.add(track("b2", "B"))).toBe(3);
     expect(ids(queue)).toEqual(["a1", "b1", "a2", "b2", "a3"]);
+    expect(queue.add(track("c1", "C"))).toBe(2);
+    expect(ids(queue)).toEqual(["a1", "b1", "c1", "a2", "b2", "a3"]);
   });
 
   it("prioritizes explicit insertions and restores principals without exposing them", () => {

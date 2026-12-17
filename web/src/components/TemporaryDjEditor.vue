@@ -183,9 +183,9 @@ onUnmounted(() => {
 .dj-form input { width: 100px; }
 .dj-editor button { width: fit-content; }
 .dj-editor button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: white;
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: var(--color-on-primary);
 }
 
 .dj-editor button:disabled { opacity: .5; cursor: default; }
