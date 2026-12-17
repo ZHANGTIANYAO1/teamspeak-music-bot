@@ -17,7 +17,7 @@
           @keyup.enter="doSearch"
           autofocus
         />
-        <button v-if="query" class="search-clear" @click="query = ''">
+        <button v-if="query" class="search-clear" aria-label="清空搜索" @click="clearSearch()">
           <Icon icon="mdi:close-circle" />
         </button>
         <!-- Recent searches for this browser. mousedown.prevent keeps the input
@@ -79,9 +79,24 @@
       <div v-if="uploadMessage" class="upload-message" :class="uploadMessageType">{{ uploadMessage }}</div>
     </div>
 
-    <div v-if="loading" class="loading">搜索中...</div>
+    <div v-if="loading" class="loading" role="status">搜索中...</div>
 
-    <template v-else-if="allSongs.length || allAlbums.length || allPlaylists.length || allArtists.length">
+    <div v-if="!loading && (visibleSourceStatuses.length || searchError)" class="search-source-statuses">
+      <ul v-if="visibleSourceStatuses.length" aria-label="各音源搜索状态" aria-live="polite">
+        <li v-for="source in visibleSourceStatuses" :key="source.platform" :class="source.status">
+          <strong>{{ badgeLabel(source.platform) }}</strong>
+          <span v-if="source.status === 'success'">{{ resultCount(source) }} 条</span>
+          <span v-else>{{ source.status === 'timeout' ? '超时' : '失败' }}</span>
+          <span>{{ source.elapsedMs }} ms</span>
+        </li>
+      </ul>
+      <button v-if="retryableSources.length" type="button" class="source-btn" :disabled="retrying" @click="retryFailedSources">
+        {{ retrying ? '重试中...' : '仅重试失败音源' }}
+      </button>
+      <div v-if="searchError" role="status" class="search-error">{{ searchError }}</div>
+    </div>
+
+    <template v-if="!loading && (allSongs.length || allAlbums.length || allPlaylists.length || allArtists.length)">
       <!-- Only enabled sources are offered (enabledProviders gate); Jellyfin
            (opt-in) comes first when enabled. -->
       <div class="source-bar">
@@ -241,7 +256,7 @@
       </div>
     </template>
 
-    <div v-else-if="!searched" class="search-intro">
+    <div v-else-if="!loading && !searched" class="search-intro">
       <template v-if="historyEntries.length">
         <div class="history-tags-title">最近搜索</div>
         <div class="history-tags">
@@ -259,12 +274,12 @@
       <div v-else class="search-intro-text">搜索歌曲、歌手或专辑，歌手支持专属页面</div>
     </div>
 
-    <div v-else class="empty">未找到相关结果</div>
+    <div v-else-if="!loading && !searchError && !retryableSources.length" class="empty">未找到相关结果</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted } from 'vue';
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
@@ -273,6 +288,7 @@ import type { Song } from '../stores/player.js';
 import SongCard from '../components/SongCard.vue';
 import CoverArt from '../components/CoverArt.vue';
 import { mergeDedup, hasMore, nextOffset } from './searchPagination.js';
+import { createSearchRequests, failedSearchSources, updateSearchSourceStatuses, type SearchSource, type SearchSourceStatus } from './searchRequest.js';
 import {
   clearStoredHistory,
   loadHistory,
@@ -290,8 +306,6 @@ const router = useRouter();
 
 const SOURCE_STORAGE_KEY = 'search-source';
 
-type SearchSource = 'jellyfin' | 'subsonic' | 'netease' | 'qq' | 'bilibili' | 'local' | 'kugou';
-
 const SEARCH_SOURCES: SearchSource[] = ['jellyfin', 'subsonic', 'netease', 'qq', 'bilibili', 'local', 'kugou'];
 
 function loadSource(): SearchSource {
@@ -304,13 +318,20 @@ function loadSource(): SearchSource {
 
 type TabType = 'songs' | 'albums' | 'playlists';
 
-const query = ref((route.query.q as string) || '');
+const query = ref(typeof route.query.q === 'string' ? route.query.q : '');
 const activeTab = ref<TabType>('songs');
 const selectedSource = ref<SearchSource>(loadSource());
 
 interface Album { id: string; name: string; artist: string; coverUrl: string; songCount?: number; platform: string; }
 interface Playlist { id: string; name: string; coverUrl: string; songCount?: number; platform: string; }
 interface Artist { id: string; name: string; avatarUrl: string; platform: string; songCount?: number; albumCount?: number; }
+interface UnifiedSearchResult {
+  songs?: Song[];
+  albums?: Album[];
+  playlists?: Playlist[];
+  artists?: Artist[];
+  sources?: SearchSourceStatus[];
+}
 
 const allSongs = ref<Song[]>([]);
 const allAlbums = ref<Album[]>([]);
@@ -325,6 +346,10 @@ const hasMoreMap = ref<Record<string, boolean>>({});
 const loadingMore = ref<Record<TabType, boolean>>({ songs: false, albums: false, playlists: false });
 const loading = ref(false);
 const searched = ref(false);
+const sourceStatuses = ref<SearchSourceStatus[]>([]);
+const retrying = ref(false);
+const searchError = ref('');
+const searchRequests = createSearchRequests();
 const uploading = ref(false);
 const isDragging = ref(false);
 const uploadMessage = ref('');
@@ -354,6 +379,15 @@ const hasLocalSongs = computed(() => localAudioEnabled.value && allSongs.value.s
 function sourceEnabled(p: string): boolean {
   if (p === 'subsonic' || p === 'jellyfin') return store.enabledProviders.includes(p);
   return store.enabledProviders.length === 0 || store.enabledProviders.includes(p);
+}
+
+const visibleSourceStatuses = computed(() => sourceStatuses.value.filter(({ platform }) =>
+  platform === 'local' ? localAudioEnabled.value : sourceEnabled(platform)
+));
+const retryableSources = computed(() => failedSearchSources(visibleSourceStatuses.value));
+
+function resultCount({ counts }: SearchSourceStatus): number {
+  return counts.songs + counts.albums + counts.playlists + counts.artists;
 }
 
 /** Snap a disabled/stale selection to the configured default (or first enabled). */
@@ -410,6 +444,8 @@ function recordInitialHasMore(items: { platform: string }[], type: TabType) {
 }
 
 async function loadMore() {
+  const request = searchRequests.current();
+  if (!request) return;
   const type = activeTab.value;
   const source = selectedSource.value;
   if (loadingMore.value[type]) return;
@@ -418,8 +454,10 @@ async function loadMore() {
   loadingMore.value = { ...loadingMore.value, [type]: true };
   try {
     const res = await axios.get('/api/music/search', {
-      params: { q: query.value, platform: source, limit: PAGE_SIZE, offset },
+      params: { q: request.query, platform: source, limit: PAGE_SIZE, offset },
+      signal: request.signal,
     });
+    if (request.signal.aborted) return;
     if (type === 'albums') {
       const incoming = (res.data.albums ?? []) as Album[];
       allAlbums.value = mergeDedup(allAlbums.value, incoming);
@@ -436,7 +474,7 @@ async function loadMore() {
   } catch {
     // 保留 hasMore 现状，允许用户重试。
   } finally {
-    loadingMore.value = { ...loadingMore.value, [type]: false };
+    if (!request.signal.aborted) loadingMore.value = { ...loadingMore.value, [type]: false };
   }
 }
 
@@ -472,28 +510,101 @@ async function toggleFavPlaylist(pl: { id: string; platform: string; name: strin
 }
 
 async function doSearch() {
-  if (!query.value.trim()) return;
+  const keyword = query.value.trim();
+  if (!keyword) return;
+  const request = searchRequests.start(keyword);
   recordHistory();
+  resetSearchResults();
   loading.value = true;
   searched.value = true;
   activeTab.value = 'songs';
-  resetPagination();
-  router.replace({ query: { q: query.value } });
+  if (route.query.q !== keyword) void router.replace({ query: { q: keyword } });
   try {
-    const res = await axios.get('/api/music/search/all', { params: { q: query.value } });
-    allSongs.value = res.data.songs ?? [];
-    allAlbums.value = res.data.albums ?? [];
-    allPlaylists.value = res.data.playlists ?? [];
-    allArtists.value = res.data.artists ?? [];
-    recordInitialHasMore(allSongs.value, 'songs');
-    recordInitialHasMore(allAlbums.value, 'albums');
-    recordInitialHasMore(allPlaylists.value, 'playlists');
+    const { data } = await axios.get<UnifiedSearchResult>('/api/music/search/all', {
+      params: { q: request.query, limit: PAGE_SIZE }, signal: request.signal,
+    });
+    if (request.signal.aborted) return;
+    sourceStatuses.value = data.sources ?? [];
+    appendSearchResults(data);
   } catch {
-    allSongs.value = []; allAlbums.value = []; allPlaylists.value = []; allArtists.value = [];
+    if (!request.signal.aborted) searchError.value = '搜索失败，请稍后再试';
   } finally {
-    loading.value = false;
+    if (!request.signal.aborted) loading.value = false;
   }
 }
+
+async function retryFailedSources() {
+  const request = searchRequests.current();
+  const sources = retryableSources.value;
+  if (!request || retrying.value || !sources.length) return;
+  retrying.value = true;
+  searchError.value = '';
+  try {
+    const { data } = await axios.get<UnifiedSearchResult>('/api/music/search/all', {
+      params: { q: request.query, limit: PAGE_SIZE, sources: sources.join(',') }, signal: request.signal,
+    });
+    if (request.signal.aborted) return;
+    if (!data.sources) {
+      searchError.value = '暂时无法重试失败音源';
+      return;
+    }
+    const retried = new Set<string>(data.sources
+      .filter((source) => sources.includes(source.platform))
+      .map((source) => source.platform));
+    sourceStatuses.value = updateSearchSourceStatuses(sourceStatuses.value, sources, data.sources);
+    appendSearchResults({
+      songs: data.songs?.filter((item) => retried.has(item.platform)),
+      albums: data.albums?.filter((item) => retried.has(item.platform)),
+      playlists: data.playlists?.filter((item) => retried.has(item.platform)),
+      artists: data.artists?.filter((item) => retried.has(item.platform)),
+    });
+  } catch {
+    if (!request.signal.aborted) searchError.value = '重试失败，请稍后再试';
+  } finally {
+    if (!request.signal.aborted) retrying.value = false;
+  }
+}
+
+function appendSearchResults({ songs = [], albums = [], playlists = [], artists = [] }: UnifiedSearchResult) {
+  allSongs.value = mergeDedup(allSongs.value, songs);
+  allAlbums.value = mergeDedup(allAlbums.value, albums);
+  allPlaylists.value = mergeDedup(allPlaylists.value, playlists);
+  allArtists.value = mergeDedup(allArtists.value, artists);
+  recordInitialHasMore(songs, 'songs');
+  recordInitialHasMore(albums, 'albums');
+  recordInitialHasMore(playlists, 'playlists');
+}
+
+function resetSearchResults() {
+  allSongs.value = [];
+  allAlbums.value = [];
+  allPlaylists.value = [];
+  allArtists.value = [];
+  sourceStatuses.value = [];
+  searchError.value = '';
+  retrying.value = false;
+  resetPagination();
+}
+
+function clearSearch() {
+  query.value = '';
+  searchRequests.cancel();
+  loading.value = false;
+  searched.value = false;
+  resetSearchResults();
+  if (route.query.q !== undefined) void router.replace({ query: { ...route.query, q: undefined } });
+}
+
+watch(() => route.query.q, (value) => {
+  if (route.name !== 'search') return;
+  const keyword = typeof value === 'string' ? value.trim() : '';
+  if (keyword && keyword === searchRequests.current()?.query) return;
+  if (!keyword) clearSearch();
+  else {
+    query.value = keyword;
+    void doSearch();
+  }
+});
 
 // ---- 搜索历史 ----
 function recordHistory() {
@@ -671,6 +782,8 @@ onMounted(async () => {
   await store.fetchProviders();
   fixupSelectedSource();
 });
+
+onBeforeUnmount(() => searchRequests.cancel());
 </script>
 
 <style lang="scss" scoped>
@@ -985,6 +1098,39 @@ onMounted(async () => {
   text-align: center;
   padding: 40px;
   color: var(--text-secondary);
+}
+
+.search-source-statuses {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 16px;
+
+  ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-sm);
+    color: var(--text-secondary);
+    font-size: 12px;
+  }
+
+  strong { color: var(--text-primary); }
+  li.error span:first-of-type, li.timeout span:first-of-type, .search-error { color: var(--danger, #d46666); }
+  button:disabled { opacity: 0.6; cursor: default; }
 }
 
 .empty {

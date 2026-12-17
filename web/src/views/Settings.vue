@@ -126,7 +126,8 @@
     <section v-if="can('bot.manage')" class="settings-section" v-show="activeCategory === 'bots'">
       <h2 class="section-title">机器人管理</h2>
       <div class="bot-list">
-        <div v-for="bot in store.bots" :key="bot.id" class="bot-item">
+        <div v-for="bot in store.bots" :key="bot.id">
+          <div class="bot-item">
           <div class="bot-info">
             <div class="bot-name">{{ bot.name }}</div>
             <div class="bot-status" :class="botStatusClass(bot)">
@@ -144,6 +145,8 @@
               <Icon icon="mdi:delete" />
             </button>
           </div>
+          </div>
+          <RoomControls :bot-id="bot.id" :name="bot.name" />
         </div>
       </div>
 
@@ -1212,6 +1215,15 @@
               >
                 <Icon icon="mdi:shield-key" /> 权限
               </button>
+              <button
+                v-if="u.role === 'member'"
+                class="btn-sm"
+                :class="{ 'btn-primary': djEditingId === u.id }"
+                :aria-expanded="djEditingId === u.id"
+                @click="djEditingId = djEditingId === u.id ? null : u.id"
+              >
+                <Icon icon="mdi:timer-outline" /> 临时 DJ
+              </button>
               <button class="btn-sm" @click="openResetPassword(u)">
                 <Icon icon="mdi:lock-reset" /> 重置密码
               </button>
@@ -1234,6 +1246,13 @@
               </button>
             </div>
           </div>
+
+          <TemporaryDjEditor
+            v-if="u.role === 'member' && djEditingId === u.id"
+            :key="u.id"
+            :member-id="u.id"
+            :bots="store.bots"
+          />
 
           <!-- Inline permission editor (members only) -->
           <div v-if="permEditingId === u.id" class="perm-editor">
@@ -1397,6 +1416,7 @@
 </template>
 
 <script setup lang="ts">
+import RoomControls from '../components/RoomControls.vue';
 import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted } from 'vue';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
@@ -1405,6 +1425,7 @@ import CustomAvatarRow from '../components/CustomAvatarRow.vue';
 import AccentColorPicker from '../components/AccentColorPicker.vue';
 import PersonalMusicAccount from '../components/PersonalMusicAccount.vue';
 import MusicAccountPool from '../components/MusicAccountPool.vue';
+import TemporaryDjEditor from '../components/TemporaryDjEditor.vue';
 import QRCode from 'qrcode';
 import { usePlayerStore } from '../stores/player.js';
 import { useSession } from '../composables/useSession.js';
@@ -2706,6 +2727,7 @@ const CAPABILITIES: { token: string; label: string }[] = [
 ];
 
 const permEditingId = ref<string | null>(null);
+const djEditingId = ref<string | null>(null);
 const permLoading = ref(false);
 const permSaving = ref(false);
 const permError = ref('');
@@ -2832,6 +2854,8 @@ function describeAction(e: AuditEntry): string {
     case 'user.password_changed':   return `修改自己的密码`;
     case 'user.role_changed':       return `变更 ${target} 的角色`;
     case 'user.permissions_changed': return `权限变更 → ${target}`;
+    case 'user.dj_granted':          return `授予临时 DJ → ${target}`;
+    case 'user.dj_revoked':          return `撤销临时 DJ → ${target}`;
     case 'api_key.created':          return `${target} 生成 API Key`;
     case 'api_key.deleted':          return `${target} 吊销 API Key`;
     default:                        return `${e.action} → ${target}`;

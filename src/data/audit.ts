@@ -8,6 +8,8 @@ export type AuditAction =
   | "user.password_changed"
   | "user.role_changed"
   | "user.permissions_changed"
+  | "user.dj_granted"
+  | "user.dj_revoked"
   | "api_key.created"
   | "api_key.deleted";
 

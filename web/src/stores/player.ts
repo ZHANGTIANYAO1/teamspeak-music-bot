@@ -177,6 +177,9 @@ export const usePlayerStore = defineStore('player', {
   }),
 
   getters: {
+    canUsePlayback(): (capability: 'player.control' | 'player.queue') => boolean {
+      return (capability) => useSession().canUsePlayback(capability, this.activeBotId);
+    },
     activeBot(): BotStatus | null {
       return this.bots.find((b) => b.id === this.activeBotId) ?? this.bots[0] ?? null;
     },

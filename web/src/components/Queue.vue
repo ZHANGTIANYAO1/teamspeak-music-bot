@@ -4,7 +4,7 @@
       <h3 class="queue-title">播放队列</h3>
       <span class="queue-count">{{ botQueue.length }} 首</span>
       <button
-        v-if="botQueue.length > 0 && (can('player.control') || guestCan('removeClear'))"
+        v-if="botQueue.length > 0 && (store.canUsePlayback('player.queue') || guestCan('removeClear'))"
         class="clear-btn"
         @click="clearAndStop"
         title="清空队列并停止播放"
@@ -34,7 +34,7 @@
           <div class="queue-song-name">{{ song.name }}</div>
           <div class="queue-song-artist">{{ song.artist }}</div>
         </div>
-        <button v-if="can('player.queue') || guestCan('removeClear')" class="remove-btn" @click.stop="removeSong(i)" title="移除">
+        <button v-if="store.canUsePlayback('player.queue') || guestCan('removeClear')" class="remove-btn" @click.stop="removeSong(i)" title="移除">
           <Icon icon="mdi:close" />
         </button>
       </div>
@@ -59,7 +59,7 @@ defineEmits<{
 }>();
 
 const store = usePlayerStore();
-const { can, guestCan } = useSession();
+const { guestCan } = useSession();
 const botQueue = computed(() => store.queue);
 
 // Fetch queue when panel opens
@@ -68,7 +68,7 @@ watch(() => props.open, (isOpen) => {
 });
 
 async function playAtIndex(index: number) {
-  if (!can('player.control')) return;
+  if (!store.canUsePlayback('player.control')) return;
   await store.playAtIndex(index);
   await store.fetchQueue();
 }
@@ -99,9 +99,11 @@ async function removeSong(index: number) {
 }
 
 async function clearAndStop() {
+  const botId = store.activeBotId;
+  if (!botId) return;
   try {
-    await store.stop();
-    await store.fetchQueue();
+    await axios.post(`/api/player/${botId}/clear`);
+    await store.fetchQueueForBot(botId);
   } catch {
     // Ignore
   }

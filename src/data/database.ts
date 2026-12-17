@@ -439,6 +439,13 @@ function initTables(db: Database.Database): void {
     );
     CREATE INDEX IF NOT EXISTS idx_user_bot_access_userId ON user_bot_access(userId);
 
+    CREATE TABLE IF NOT EXISTS temporary_dj_grants (
+      userId TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      botId TEXT NOT NULL REFERENCES bot_instances(id) ON DELETE CASCADE,
+      expiresAt INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_temporary_dj_grants_botId ON temporary_dj_grants(botId);
+
     CREATE TABLE IF NOT EXISTS saved_queues (
       id        INTEGER PRIMARY KEY AUTOINCREMENT,
       ownerId   TEXT NOT NULL,
@@ -450,6 +457,22 @@ function initTables(db: Database.Database): void {
       UNIQUE(ownerId, name)
     );
     CREATE INDEX IF NOT EXISTS idx_saved_queues_ownerId ON saved_queues(ownerId);
+
+    CREATE TABLE IF NOT EXISTS smart_playlists (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      botId TEXT NOT NULL REFERENCES bot_instances(id) ON DELETE CASCADE,
+      userId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      rule TEXT NOT NULL,
+      UNIQUE (botId, userId, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS room_settings (
+      botId TEXT PRIMARY KEY REFERENCES bot_instances(id) ON DELETE CASCADE,
+      fairQueue INTEGER NOT NULL DEFAULT 0,
+      loudnessNormalization INTEGER NOT NULL DEFAULT 0,
+      autoplayQueueId INTEGER REFERENCES saved_queues(id) ON DELETE SET NULL
+    );
 
     CREATE TABLE IF NOT EXISTS queue_state (
       botId        TEXT PRIMARY KEY,

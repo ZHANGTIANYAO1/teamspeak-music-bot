@@ -48,10 +48,10 @@
             <span class="queue-count">{{ q.songCount }} 首</span>
           </div>
           <div class="queue-actions">
-            <button class="btn-sm primary" :disabled="!activeBotId || busyId === q.id" @click="onLoad(q, 'replace')">
+            <button class="btn-sm primary" :disabled="!canReplace || busyId === q.id" @click="onLoad(q, 'replace')">
               加载
             </button>
-            <button class="btn-sm" :disabled="!activeBotId || busyId === q.id" @click="onLoad(q, 'append')">
+            <button class="btn-sm" :disabled="!canAppend || busyId === q.id" @click="onLoad(q, 'append')">
               追加
             </button>
             <button class="btn-sm danger" :disabled="busyId === q.id" @click="onDelete(q)">
@@ -70,8 +70,10 @@ import { Icon } from '@iconify/vue';
 import { usePlayerStore } from '../stores/player.js';
 import { useSavedQueues } from '../composables/useSavedQueues.js';
 import { isShared, type SavedQueueMeta } from '../composables/savedQueues.js';
+import { useSession } from '../composables/useSession.js';
 
 const store = usePlayerStore();
+const { canControlBot } = useSession();
 const { queues, loading, disabled, list, save, load, remove } = useSavedQueues();
 
 const newName = ref('');
@@ -81,7 +83,9 @@ const busyId = ref<number | null>(null);
 
 const activeBotId = computed(() => store.activeBotId);
 const activeBotName = computed(() => store.activeBot?.name ?? '（未选择）');
-const canSave = computed(() => !!activeBotId.value && newName.value.trim().length > 0);
+const canSave = computed(() => !!activeBotId.value && canControlBot(activeBotId.value) && newName.value.trim().length > 0);
+const canAppend = computed(() => store.canUsePlayback('player.queue'));
+const canReplace = computed(() => canAppend.value && store.canUsePlayback('player.control'));
 
 async function onSave() {
   if (!canSave.value || saving.value) return;
@@ -100,7 +104,7 @@ async function onSave() {
 }
 
 async function onLoad(q: SavedQueueMeta, mode: 'replace' | 'append') {
-  if (!activeBotId.value) return;
+  if (!activeBotId.value || !(mode === 'append' ? canAppend.value : canReplace.value)) return;
   busyId.value = q.id;
   try {
     const res = await load(q.id, activeBotId.value, mode);

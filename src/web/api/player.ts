@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import type { BotInstance } from "../../bot/instance.js";
 import { blocksProviderForAdvance } from "../../bot/url-retry.js";
-import type { QueuedSong } from "../../audio/queue.js";
+import { queueRequesterKey, withQueueRequester, type QueuedSong } from "../../audio/queue.js";
 import type { BotManager } from "../../bot/manager.js";
 import type { BotDatabase } from "../../data/database.js";
 import type { BotConfig } from "../../data/config.js";
@@ -125,6 +125,7 @@ export function createPlayerRouter(
 
   async function startCollection(
     bot: BotInstance, songs: Song[], platform: Song["platform"], requestedBy: string | undefined, totalCount: number,
+    requesterKey?: string,
   ) {
     return bot.runExclusive(async () => {
       bot.getPlayer().stop();
@@ -132,7 +133,7 @@ export function createPlayerRouter(
       const queue = bot.getQueueManager();
       queue.clear();
       for (const song of songs) {
-        queue.add({ ...song, platform, requestedBy });
+        queue.add(withQueueRequester({ ...song, platform }, requestedBy, requesterKey));
       }
       bot.cleanupQueuedLocalSongs?.("queue_replaced");
 
@@ -188,12 +189,17 @@ export function createPlayerRouter(
     return false;
   }
 
-  function requesterName(req: any): string {
+  function requesterName(req: Request): string {
     const name = req.user?.username;
     return typeof name === "string" && name.trim() ? name.trim() : "游客";
   }
 
-  router.post("/:botId/play", authorize({ capability: "player.control" }), async (req, res) => {
+  function requesterKey(req: Request): string | undefined {
+    if (req.user?.role === "guest") return queueRequesterKey("guest");
+    if (req.user?.id) return queueRequesterKey("web", req.user.id);
+  }
+
+  router.post("/:botId/play", authorize({ roomPlayback: true, capability: "player.control" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { query, platform } = req.body;
@@ -207,14 +213,14 @@ export function createPlayerRouter(
         res.status(400).json({ error: "Invalid command" });
         return;
       }
-      const response = await bot.executeCommand(cmd, undefined, requesterName(req));
+      const response = await bot.executeCommand(cmd, undefined, requesterName(req), requesterKey(req));
       res.json({ message: response });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
   });
 
-  router.post("/:botId/add", authorize({ capability: "player.queue", guestFlag: "addToQueue" }), async (req, res) => {
+  router.post("/:botId/add", authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "addToQueue" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { query, platform } = req.body;
@@ -224,7 +230,7 @@ export function createPlayerRouter(
         res.status(400).json({ error: "Invalid command" });
         return;
       }
-      const response = await bot.executeCommand(cmd, undefined, requesterName(req));
+      const response = await bot.executeCommand(cmd, undefined, requesterName(req), requesterKey(req));
       res.json({ message: response });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -242,9 +248,9 @@ export function createPlayerRouter(
     }
   };
 
-  router.post("/:botId/pause", authorize({ capability: "player.control", guestFlag: "transport" }), simpleCommand("!pause"));
-  router.post("/:botId/resume", authorize({ capability: "player.control", guestFlag: "transport" }), simpleCommand("!resume"));
-  router.post("/:botId/next", authorize({ capability: "player.control", guestFlag: "skip" }), async (req, res) => {
+  router.post("/:botId/pause", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "transport" }), simpleCommand("!pause"));
+  router.post("/:botId/resume", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "transport" }), simpleCommand("!resume"));
+  router.post("/:botId/next", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "skip" }), async (req, res) => {
     try {
       const bot: BotInstance = (req as any).bot;
       res.json(await bot.skipToNext());
@@ -252,11 +258,11 @@ export function createPlayerRouter(
       res.status(500).json({ error: musicRequestError(err).message });
     }
   });
-  router.post("/:botId/prev", authorize({ capability: "player.control" }), simpleCommand("!prev"));
-  router.post("/:botId/stop", authorize({ capability: "player.control" }), simpleCommand("!stop"));
-  router.post("/:botId/clear", authorize({ capability: "player.queue", guestFlag: "removeClear" }), simpleCommand("!clear"));
+  router.post("/:botId/prev", authorize({ roomPlayback: true, capability: "player.control" }), simpleCommand("!prev"));
+  router.post("/:botId/stop", authorize({ roomPlayback: true, capability: "player.control" }), simpleCommand("!stop"));
+  router.post("/:botId/clear", authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "removeClear" }), simpleCommand("!clear"));
 
-  router.post("/:botId/fm", authorize({ capability: "player.control", guestFlag: "playMode" }), async (req, res) => {
+  router.post("/:botId/fm", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "playMode" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { platform } = req.body;
@@ -265,7 +271,7 @@ export function createPlayerRouter(
       // each queued track's playback URL using the shared account.
       const scope = { user: req.user };
       const resolveFmProvider = () => fmProvider(scope, bot, platform);
-      const message = await bot.startFm(resolveFmProvider(), requesterName(req), resolveFmProvider);
+      const message = await bot.startFm(resolveFmProvider(), requesterName(req), resolveFmProvider, requesterKey(req));
       res.json({
         ok: message.startsWith("Personal FM started") || message.startsWith("QQ Radar FM started"),
         message,
@@ -275,7 +281,7 @@ export function createPlayerRouter(
     }
   });
 
-  router.post("/:botId/volume", authorize({ capability: "player.control", guestFlag: "transport" }), async (req, res) => {
+  router.post("/:botId/volume", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "transport" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { volume } = req.body;
@@ -303,7 +309,7 @@ export function createPlayerRouter(
 
   const VALID_MODES = new Set(["seq", "loop", "random", "rloop"]);
 
-  router.post("/:botId/mode", authorize({ capability: "player.control", guestFlag: "playMode" }), async (req, res) => {
+  router.post("/:botId/mode", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "playMode" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { mode } = req.body;
@@ -328,7 +334,7 @@ export function createPlayerRouter(
   });
 
   // Seek to position
-  router.post("/:botId/seek", authorize({ capability: "player.control", guestFlag: "transport" }), async (req, res) => {
+  router.post("/:botId/seek", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "transport" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { position } = req.body; // seconds
@@ -352,7 +358,7 @@ export function createPlayerRouter(
     res.json({ queue: bot.getQueue(), status: bot.getStatus() });
   });
 
-  router.delete("/:botId/queue/:index", authorize({ capability: "player.queue", guestFlag: "removeClear" }), async (req, res) => {
+  router.delete("/:botId/queue/:index", authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "removeClear" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const cmd = parseCommand(`!remove ${req.params.index}`, "!")!;
@@ -364,7 +370,7 @@ export function createPlayerRouter(
   });
 
   // Jump to a specific index in the queue (without clearing it)
-  router.post("/:botId/play-at", authorize({ capability: "player.control" }), async (req, res) => {
+  router.post("/:botId/play-at", authorize({ roomPlayback: true, capability: "player.control" }), async (req, res) => {
     try {
       const bot: BotInstance = (req as any).bot;
       const { index } = req.body;
@@ -408,7 +414,7 @@ export function createPlayerRouter(
     }
   });
 
-  router.post("/:botId/playlist", authorize({ capability: "player.queue" }), async (req, res) => {
+  router.post("/:botId/playlist", authorize({ roomPlayback: true, capability: "player.queue" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { playlistId, platform } = req.body;
@@ -417,7 +423,7 @@ export function createPlayerRouter(
         `!playlist ${platformFlag(platform)} ${platform === "subsonic" ? `id:${playlistId}` : playlistId}`.trim(),
         "!"
       )!;
-      const response = await bot.executeCommand(cmd, undefined, requesterName(req));
+      const response = await bot.executeCommand(cmd, undefined, requesterName(req), requesterKey(req));
       res.json({ message: response });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
@@ -426,7 +432,7 @@ export function createPlayerRouter(
 
   // Play a playlist by ID — stores metadata only, resolves URL for first song
   // Respects current play mode (random = pick random first song)
-  router.post("/:botId/play-playlist", authorize({ capability: "player.control", guestFlag: "playCollection" }), async (req, res) => {
+  router.post("/:botId/play-playlist", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "playCollection" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { playlistId, platform } = req.body;
@@ -448,7 +454,7 @@ export function createPlayerRouter(
         return;
       }
 
-      res.json(await startCollection(bot, queueable, provider.platform, requesterName(req), totalCount));
+      res.json(await startCollection(bot, queueable, provider.platform, requesterName(req), totalCount, requesterKey(req)));
     } catch (err) {
       const error = musicRequestError(err);
       logger.error({ err: error }, "Play playlist failed");
@@ -457,7 +463,7 @@ export function createPlayerRouter(
   });
 
   // Play an album by ID — mirrors play-playlist but calls getAlbumSongs
-  router.post("/:botId/play-album", authorize({ capability: "player.control", guestFlag: "playCollection" }), async (req, res) => {
+  router.post("/:botId/play-album", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "playCollection" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { albumId, platform } = req.body;
@@ -477,7 +483,7 @@ export function createPlayerRouter(
         return;
       }
 
-      res.json(await startCollection(bot, queueable, provider.platform, requesterName(req), totalCount));
+      res.json(await startCollection(bot, queueable, provider.platform, requesterName(req), totalCount, requesterKey(req)));
     } catch (err) {
       const error = musicRequestError(err);
       logger.error({ err: error }, "play-album failed");
@@ -489,7 +495,7 @@ export function createPlayerRouter(
   // never just the hot 50 — so this pages through getArtistAllSongs when the
   // source can page a catalogue, and falls back to getArtistSongs (hot songs)
   // when it cannot.
-  router.post("/:botId/play-artist", authorize({ capability: "player.control", guestFlag: "playCollection" }), async (req, res) => {
+  router.post("/:botId/play-artist", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "playCollection" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { artistId, platform } = req.body;
@@ -522,7 +528,7 @@ export function createPlayerRouter(
         return;
       }
 
-      res.json(await startCollection(bot, queueable, provider.platform, requesterName(req), totalCount));
+      res.json(await startCollection(bot, queueable, provider.platform, requesterName(req), totalCount, requesterKey(req)));
     } catch (err) {
       const error = musicRequestError(err);
       logger.error({ err: error }, "play-artist failed");
@@ -535,7 +541,7 @@ export function createPlayerRouter(
   // insert-and-jump, keeping the queue) lives in one place shared with chat
   // !play. Serialized via runExclusive like /play-now-song so concurrent
   // requests can't interleave the queue mutation + playback (#119).
-  router.post("/:botId/play-song", authorize({ capability: "player.control" }), async (req, res) => {
+  router.post("/:botId/play-song", authorize({ roomPlayback: true, capability: "player.control" }), async (req, res) => {
     try {
       const bot: BotInstance = (req as any).bot;
       const song = queueSong(req.body.song);
@@ -553,7 +559,7 @@ export function createPlayerRouter(
           errorMessage = currentTrackContinues
             ? `未能重新播放「${song.name || song.id}」，当前曲目继续播放：${failure.message}`
             : whyUnplayable(song, failure.message);
-        });
+        }, requesterKey(req));
         return ok
           ? { ok: true, message: `正在播放：${song.name || 'Unknown'} - ${song.artist || 'Unknown'}` }
           : { ok: false, message: errorMessage };
@@ -566,7 +572,7 @@ export function createPlayerRouter(
 
   // Insert a single song to play right after the current one.
   // If nothing is playing, behaves like /play-song (start immediately).
-  router.post("/:botId/play-next-song", authorize({ capability: "player.control", guestFlag: "playNext" }), async (req, res) => {
+  router.post("/:botId/play-next-song", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "playNext" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const song = queueSong(req.body.song);
@@ -587,7 +593,7 @@ export function createPlayerRouter(
         // after natural track end without queue.clear()).
         const insertedAt =
           queue.getCurrentIndex() < 0 ? queue.size() : queue.getCurrentIndex() + 1;
-        queue.addNext({ ...song, requestedBy: requesterName(req) });
+        queue.addNext(withQueueRequester(song, requesterName(req), requesterKey(req)));
 
         if (wasIdle) {
           // Promote the just-added song to current and start it.
@@ -612,7 +618,7 @@ export function createPlayerRouter(
   // Play a song "now" without clearing the queue: insert after current, then
   // promote to current and start it. Non-destructive (unlike /play-song which
   // clears the whole queue) — this is the guest-safe "play now".
-  router.post("/:botId/play-now-song", authorize({ capability: "player.control", guestFlag: "playNow" }), async (req, res) => {
+  router.post("/:botId/play-now-song", authorize({ roomPlayback: true, capability: "player.control", guestFlag: "playNow" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const song = queueSong(req.body.song);
@@ -627,7 +633,7 @@ export function createPlayerRouter(
         const queue = bot.getQueueManager();
         const insertedAt =
           queue.getCurrentIndex() < 0 ? queue.size() : queue.getCurrentIndex() + 1;
-        queue.addNext({ ...song, requestedBy: requesterName(req) });
+        queue.addNext(withQueueRequester(song, requesterName(req), requesterKey(req)));
         queue.playAt(insertedAt);
         bot.getPlayer().resetFailures();
         let reason: string | undefined;
@@ -643,7 +649,7 @@ export function createPlayerRouter(
     }
   });
 
-  router.post("/:botId/add-song", authorize({ capability: "player.queue", guestFlag: "addToQueue" }), async (req, res) => {
+  router.post("/:botId/add-song", authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "addToQueue" }), async (req, res) => {
     try {
       const bot: BotInstance = (req as any).bot;
       const song = queueSong(req.body.song);
@@ -657,11 +663,11 @@ export function createPlayerRouter(
       const body = await bot.runExclusive(async () => {
         const queue = bot.getQueueManager();
         const wasIdle = bot.getPlayer().getState() === "idle";
-        queue.add({ ...song, requestedBy: requesterName(req) });
+        const index = queue.add(withQueueRequester(song, requesterName(req), requesterKey(req)));
 
         // If nothing was playing, start this newly-added song immediately.
         if (wasIdle) {
-          const added = queue.playAt(queue.size() - 1)!;
+          const added = queue.playAt(index)!;
           bot.getPlayer().resetFailures();
           let reason: string | undefined;
           const ok = await bot.resolveAndPlay(added, failure => { reason = failure.message; });
@@ -672,7 +678,7 @@ export function createPlayerRouter(
           return { ok: true, message: `Now playing: ${song.name || 'Unknown'} - ${song.artist || 'Unknown'}` };
         }
 
-        return { ok: true, message: `Added to queue: ${song.name || 'Unknown'} - ${song.artist || 'Unknown'} (position ${queue.size()})` };
+        return { ok: true, message: `Added to queue: ${song.name || 'Unknown'} - ${song.artist || 'Unknown'} (position ${index + 1})` };
       });
       res.json(body);
     } catch (err) {
@@ -681,7 +687,7 @@ export function createPlayerRouter(
   });
 
   // Add a song to queue by ID — metadata only
-  router.post("/:botId/add-by-id", authorize({ capability: "player.queue", guestFlag: "addToQueue" }), async (req, res) => {
+  router.post("/:botId/add-by-id", authorize({ roomPlayback: true, capability: "player.queue", guestFlag: "addToQueue" }), async (req, res) => {
     try {
       const bot = (req as any).bot;
       const { songId, platform } = req.body;
@@ -694,16 +700,17 @@ export function createPlayerRouter(
         return;
       }
 
-      const queue = bot.getQueueManager();
-      queue.add({ ...song, platform: provider.platform, requestedBy: requesterName(req) });
-
-      // If nothing is playing, start the first song
-      if (bot.getPlayer().getState() === "idle") {
-        const first = queue.play();
-        if (first) await bot.resolveAndPlay(first);
-      }
-
-      res.json({ message: `Added: ${song.name} - ${song.artist} (position ${queue.size()})` });
+      const body = await bot.runExclusive(async () => {
+        const queue = bot.getQueueManager();
+        const index = queue.add(withQueueRequester({ ...song, platform: provider.platform }, requesterName(req), requesterKey(req)));
+        // If nothing is playing, start the first song.
+        if (bot.getPlayer().getState() === "idle") {
+          const first = queue.play();
+          if (first) await bot.resolveAndPlay(first);
+        }
+        return { message: `Added: ${song.name} - ${song.artist} (position ${index + 1})` };
+      });
+      res.json(body);
     } catch (err) {
       res.status(500).json({ error: musicRequestError(err).message });
     }
@@ -785,6 +792,7 @@ export function createPlayerRouter(
       const body = (req.body ?? {}) as { ids?: unknown; all?: unknown };
       if (body.all === true && body.ids === undefined) {
         const deleted = database.clearPlayHistory(req.params.botId);
+        botManager.getBot(req.params.botId)?.listening?.clearRecap();
         res.json({ deleted });
         return;
       }

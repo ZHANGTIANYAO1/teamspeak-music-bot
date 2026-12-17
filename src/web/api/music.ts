@@ -61,6 +61,35 @@ export function createLocalUploadBody(limit: string): express.RequestHandler {
 
 const localUploadBody = createLocalUploadBody(LOCAL_UPLOAD_LIMIT);
 
+const UNIFIED_SEARCH_TIMEOUT_MS = 5_000;
+const SEARCH_TIMEOUT = Symbol("search timeout");
+
+async function searchWithDeadline(search: () => Promise<SearchResult>): Promise<{
+  status: "success" | "timeout" | "error";
+  elapsedMs: number;
+  result?: SearchResult;
+}> {
+  const started = performance.now();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const elapsedMs = () => Math.round(performance.now() - started);
+  try {
+    const result = await Promise.race([
+      new Promise<typeof SEARCH_TIMEOUT>((resolve) => {
+        timer = setTimeout(() => resolve(SEARCH_TIMEOUT), UNIFIED_SEARCH_TIMEOUT_MS);
+      }),
+      search(),
+    ]);
+    if (result === SEARCH_TIMEOUT) return { status: "timeout", elapsedMs: elapsedMs() };
+    return { status: "success", elapsedMs: elapsedMs(), result };
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    const status = code === "ECONNABORTED" || code === "ETIMEDOUT" ? "timeout" : "error";
+    return { status, elapsedMs: elapsedMs() };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function createMusicRouter(
   neteaseProvider: MusicProvider,
   qqProvider: MusicProvider,
@@ -209,71 +238,51 @@ export function createMusicRouter(
 
   router.get("/search/all", async (req, res) => {
     try {
-      const { q, limit } = req.query;
-      if (!q) {
+      const { q, limit, sources } = req.query;
+      if (typeof q !== "string" || !q) {
         res.status(400).json({ error: "q (query) is required" });
         return;
       }
       const parsedLimit = parseInt(limit as string) || 20;
-      // Spotify is intentionally EXCLUDED from unified /search/all in Stage 1:
-      // its tracks are metadata-only (not yet playable) until the librespot audio
-      // backend lands (Stage 2/3), so surfacing them in the default all-sources
-      // view would only yield results that get skipped. Spotify search remains
-      // available from its own tab via /search?platform=spotify.
-      // Provider gating (#enabledProviders): disabled sources are skipped, not
-      // searched. Jellyfin (an opt-in source) leads the merged results when
-      // enabled — a self-hosted library match is almost always the wanted one.
-      const enabled = (p: string) => config ? isProviderEnabled(config, p) : p !== "subsonic";
-      const none: SearchResult = { songs: [], albums: [], playlists: [] };
-      // Unified search hits every source at once, so each one has to be scoped
-      // individually — otherwise a member with their own linked account would
-      // still get the admin's results merged in from the other platforms.
-      // Local audio and Jellyfin have no per-account login, so they stay shared.
-      const scope = { database, config };
-      const nProvider = resolveProviderForRequest(req, "netease", neteaseProvider, scope);
-      const qProvider = resolveProviderForRequest(req, "qq", qqProvider, scope);
-      const bProvider = resolveProviderForRequest(req, "bilibili", bilibiliProvider, scope);
-      const kProvider = kugouProvider
-        ? resolveProviderForRequest(req, "kugou", kugouProvider, scope)
-        : kugouProvider;
-      const [jellyfinResult, subsonicResult, neteaseResult, qqResult, bilibiliResult, localResult, kugouResult] = await Promise.allSettled([
-        jellyfinProvider && enabled("jellyfin") ? jellyfinProvider.search(q as string, parsedLimit) : Promise.resolve(none),
-        subsonicProvider && enabled("subsonic") ? subsonicProvider.search(q as string, parsedLimit) : Promise.resolve(none),
-        enabled("netease") ? nProvider.search(q as string, parsedLimit) : Promise.resolve(none),
-        enabled("qq") ? qProvider.search(q as string, parsedLimit) : Promise.resolve(none),
-        enabled("bilibili") ? bProvider.search(q as string, parsedLimit) : Promise.resolve(none),
-        localProvider && isLocalAudioEnabled() ? localProvider.search(q as string, parsedLimit) : Promise.resolve(none),
-        kProvider && enabled("kugou") ? kProvider.search(q as string, parsedLimit) : Promise.resolve(none),
-      ]);
-
-      const songs = [
-        ...(jellyfinResult.status === "fulfilled" ? jellyfinResult.value.songs : []),
-        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.songs : []),
-        ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.songs : []),
-        ...(qqResult.status === "fulfilled" ? qqResult.value.songs : []),
-        ...(bilibiliResult.status === "fulfilled" ? bilibiliResult.value.songs : []),
-        ...(localResult.status === "fulfilled" ? localResult.value.songs : []),
-        ...(kugouResult.status === "fulfilled" ? kugouResult.value.songs : []),
-      ];
-      const albums = [
-        ...(jellyfinResult.status === "fulfilled" ? jellyfinResult.value.albums : []),
-        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.albums : []),
-        ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.albums : []),
-        ...(qqResult.status === "fulfilled" ? qqResult.value.albums : []),
-      ];
-      const playlists = [
-        ...(jellyfinResult.status === "fulfilled" ? jellyfinResult.value.playlists : []),
-        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.playlists : []),
-        ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.playlists : []),
-        ...(qqResult.status === "fulfilled" ? qqResult.value.playlists : []),
-      ];
-      const artists = [
-        ...(subsonicResult.status === "fulfilled" ? subsonicResult.value.artists ?? [] : []),
-        ...(neteaseResult.status === "fulfilled" ? neteaseResult.value.artists ?? [] : []),
-        ...(qqResult.status === "fulfilled" ? qqResult.value.artists ?? [] : []),
-      ];
-
-      res.json({ songs, albums, playlists, artists });
+      // Keep the merged order and result types of the original endpoint.
+      const providers = {
+        jellyfin: jellyfinProvider,
+        subsonic: subsonicProvider,
+        netease: neteaseProvider,
+        qq: qqProvider,
+        bilibili: bilibiliProvider,
+        local: localProvider,
+        kugou: kugouProvider,
+      };
+      const selected = typeof sources === "string" ? sources.split(",").map((name) => name.trim()) : undefined;
+      if (sources !== undefined && (!selected || selected.some((name) => !Object.hasOwn(providers, name)))) {
+        res.status(400).json({ error: "sources must list unified search platforms" });
+        return;
+      }
+      const enabled = (platform: string) => config ? isProviderEnabled(config, platform) : platform !== "subsonic";
+      const results = await Promise.all(Object.entries(providers).map(async ([platform, provider]) => {
+        if (!provider || !enabled(platform) || (selected && !selected.includes(platform))) return null;
+        const { result, status, elapsedMs } = await searchWithDeadline(() => {
+          const scoped = resolveProviderForRequest(req, platform, provider, { database, config });
+          return scoped.search(q, parsedLimit, 0, { reportFailures: true });
+        });
+        const supportsArtists = platform === "subsonic" || platform === "netease" || platform === "qq";
+        const supportsCollections = supportsArtists || platform === "jellyfin";
+        const songs = result?.songs ?? [];
+        const albums = supportsCollections ? result?.albums ?? [] : [];
+        const playlists = supportsCollections ? result?.playlists ?? [] : [];
+        const artists = supportsArtists ? result?.artists ?? [] : [];
+        const counts = { songs: songs.length, albums: albums.length, playlists: playlists.length, artists: artists.length };
+        return { songs, albums, playlists, artists, source: { platform, status, elapsedMs, counts } };
+      }));
+      const searched = results.filter((result) => result !== null);
+      res.json({
+        songs: searched.flatMap((result) => result.songs),
+        albums: searched.flatMap((result) => result.albums),
+        playlists: searched.flatMap((result) => result.playlists),
+        artists: searched.flatMap((result) => result.artists),
+        sources: searched.map((result) => result.source),
+      });
     } catch (err) {
       const error = musicRequestError(err);
       logger.error({ err: error }, "Unified search failed");

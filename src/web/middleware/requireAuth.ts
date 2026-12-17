@@ -2,7 +2,7 @@ import type { Request, Response, NextFunction, RequestHandler } from "express";
 import type { SessionStore } from "../../data/sessions.js";
 import { SESSION_TTL_MS } from "../../data/sessions.js";
 import type { ApiKeyStore } from "../../data/api-keys.js";
-import { resolvePermissionContext, type PermissionStore, type GuestPermissions } from "../../data/permissions.js";
+import { resolvePermissionContext, type PermissionStore, type GuestPermissions, type TemporaryDjGrant } from "../../data/permissions.js";
 import type { GuestModeConfig } from "../../data/config.js";
 import {
   validateSessionFromHeaders,
@@ -20,6 +20,7 @@ declare module "express-serve-static-core" {
       capabilities?: Set<string>;
       bots?: "all" | Set<string>;
       guest?: GuestPermissions;
+      temporaryDj?: TemporaryDjGrant | null;
     };
     /** How this request authenticated: browser session cookie or API key. */
     authMethod?: "session" | "api-key";
@@ -84,6 +85,7 @@ export function createRequireAuth(
       capabilities: ctx.capabilities,
       bots: ctx.bots,
       guest: ctx.guest,
+      temporaryDj: result.role === "member" ? permissions.getTemporaryDj(result.userId) : null,
     };
     req.authMethod = "session";
     const token = extractSessionToken(req.headers.cookie);

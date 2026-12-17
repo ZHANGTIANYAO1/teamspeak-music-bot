@@ -21,6 +21,11 @@ export function isCapability(x: string): x is Capability {
 
 export type BotAccess = "all" | string[];
 
+export interface TemporaryDjGrant {
+  botId: string;
+  expiresAt: number;
+}
+
 export interface GuestPermissions {
   addToQueue: boolean;
   playNext: boolean;
@@ -50,6 +55,9 @@ export interface PermissionStore {
   getBotAccess(userId: string): BotAccess;
   setPermissions(userId: string, input: { capabilities: string[]; bots: BotAccess }): void;
   pruneBot(botId: string): void;
+  getTemporaryDj(userId: string, now?: number): TemporaryDjGrant | null;
+  grantTemporaryDj(userId: string, grant: TemporaryDjGrant): void;
+  revokeTemporaryDj(userId: string): boolean;
 }
 
 export function createPermissionStore(db: Database.Database): PermissionStore {
@@ -60,6 +68,20 @@ export function createPermissionStore(db: Database.Database): PermissionStore {
   const delBots = db.prepare("DELETE FROM user_bot_access WHERE userId = ?");
   const insBot = db.prepare("INSERT OR IGNORE INTO user_bot_access (userId, botId) VALUES (?, ?)");
   const pruneBotStmt = db.prepare("DELETE FROM user_bot_access WHERE botId = ?");
+  const getTemporaryDjStmt = db.prepare(`
+    SELECT botId, expiresAt FROM temporary_dj_grants WHERE userId = ? AND expiresAt > ?
+  `);
+  const grantTemporaryDjStmt = db.prepare(`
+    INSERT INTO temporary_dj_grants (userId, botId, expiresAt) VALUES (?, ?, ?)
+    ON CONFLICT(userId) DO UPDATE SET botId = excluded.botId, expiresAt = excluded.expiresAt
+  `);
+  const revokeTemporaryDjStmt = db.prepare("DELETE FROM temporary_dj_grants WHERE userId = ?");
+  const pruneTemporaryDjAccess = db.prepare(`
+    DELETE FROM temporary_dj_grants WHERE userId = ? AND NOT EXISTS (
+      SELECT 1 FROM user_bot_access AS access
+      WHERE access.userId = temporary_dj_grants.userId AND access.botId = temporary_dj_grants.botId
+    )
+  `);
 
   return {
     getCapabilities(userId) {
@@ -82,12 +104,22 @@ export function createPermissionStore(db: Database.Database): PermissionStore {
           insCap.run(userId, BOTS_ALL);
         } else {
           for (const b of input.bots) insBot.run(userId, b);
+          pruneTemporaryDjAccess.run(userId);
         }
       });
       tx();
     },
     pruneBot(botId) {
       pruneBotStmt.run(botId);
+    },
+    getTemporaryDj(userId, now = Date.now()) {
+      return (getTemporaryDjStmt.get(userId, now) as TemporaryDjGrant | undefined) ?? null;
+    },
+    grantTemporaryDj(userId, { botId, expiresAt }) {
+      grantTemporaryDjStmt.run(userId, botId, expiresAt);
+    },
+    revokeTemporaryDj(userId) {
+      return revokeTemporaryDjStmt.run(userId).changes > 0;
     },
   };
 }

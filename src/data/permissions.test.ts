@@ -97,6 +97,9 @@ describe("resolvePermissionContext guest branch", () => {
     getBotAccess: () => [] as string[],
     setPermissions: () => {},
     pruneBot: () => {},
+    getTemporaryDj: () => null,
+    grantTemporaryDj: () => {},
+    revokeTemporaryDj: () => false,
   };
 
   it("guest has no member capabilities and exposes the guest permissions + bots", () => {

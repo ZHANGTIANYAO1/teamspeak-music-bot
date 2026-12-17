@@ -21,6 +21,7 @@
         <div class="bot-selector-btn static">
           <span class="bot-dot" :class="{ online: activeBot?.connected }" />
           <span class="bot-selector-name">{{ activeBot?.name ?? '专属机器人' }}</span>
+          <span v-if="hasTemporaryDj" class="scope-badge" title="该机器人已授予你临时 DJ 权限">DJ</span>
           <span v-if="activeBot?.playing && !activeBot?.paused" class="bot-state-mini playing">▶</span>
           <span v-else-if="activeBot?.paused" class="bot-state-mini paused">⏸</span>
           <span class="scope-badge">专属模式</span>
@@ -34,6 +35,7 @@
         <button class="bot-selector-btn" @click="dropdownOpen = !dropdownOpen">
           <span class="bot-dot" :class="{ online: activeBot?.connected }" />
           <span class="bot-selector-name">{{ activeBot?.name ?? '选择机器人' }}</span>
+          <span v-if="hasTemporaryDj" class="scope-badge" title="该机器人已授予你临时 DJ 权限">DJ</span>
           <span v-if="activeBot?.playing && !activeBot?.paused" class="bot-state-mini playing">▶</span>
           <span v-else-if="activeBot?.paused" class="bot-state-mini paused">⏸</span>
           <Icon icon="mdi:chevron-down" class="bot-chevron" :class="{ rotated: dropdownOpen }" />
@@ -162,6 +164,7 @@ async function onLogout() {
 // sees all bots) is constrained, or if the list ever isn't pre-filtered.
 const controllableBots = computed(() => store.bots.filter((b) => canControlBot(b.id)));
 const activeBot = computed(() => store.activeBot);
+const hasTemporaryDj = computed(() => session.hasTemporaryDjFor(store.activeBotId));
 // The bots shown in the selector are the INTERSECTION of the permission
 // allow-list (controllableBots) and the dedicated-link scope: while scoped the
 // selector is locked to the single scoped bot, otherwise the full controllable

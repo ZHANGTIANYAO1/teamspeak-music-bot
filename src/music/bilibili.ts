@@ -8,6 +8,7 @@ import type {
   SongUrlResult,
   Playlist,
   LyricLine,
+  SearchOptions,
   SearchResult,
   QrCodeResult,
   AuthStatus,
@@ -209,7 +210,7 @@ export class BiliBiliProvider implements MusicProvider {
     return fixed;
   }
 
-  async search(query: string, limit = 20, offset = 0): Promise<SearchResult> {
+  async search(query: string, limit = 20, offset = 0, options?: SearchOptions): Promise<SearchResult> {
     await this.ensureBuvidCookie();
     await this.ensureWbiKeys();
     // /search/type is page-based; the web pages in limit-aligned steps so
@@ -225,6 +226,9 @@ export class BiliBiliProvider implements MusicProvider {
       params: signed,
       headers: this.cookieHeaders,
     });
+    if (options?.reportFailures && typeof res.data?.code === "number" && res.data.code !== 0) {
+      throw new Error("Bilibili search failed");
+    }
 
     const results = res.data?.data?.result ?? [];
     const songs: Song[] = results.map((v: any) => ({

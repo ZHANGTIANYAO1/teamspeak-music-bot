@@ -263,7 +263,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   );
 
   // admin-only routes
-  app.use("/api/users", requireAdmin, createUsersRouter(users, sessions, audit, logger, permissions, apiKeys));
+  app.use("/api/users", requireAdmin, createUsersRouter(users, sessions, audit, logger, permissions, apiKeys, options.botManager));
   app.use("/api/audit", requireAdmin, createAuditRouter(audit));
 
   // API-key management — interactive sessions only (guests excluded; the

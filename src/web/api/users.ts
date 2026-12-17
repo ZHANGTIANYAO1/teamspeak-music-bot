@@ -1,10 +1,11 @@
-import { Router } from "express";
+import { Router, type Request, type RequestHandler } from "express";
+import type { BotManager } from "../../bot/manager.js";
 import type { Logger } from "../../logger.js";
 import type { UserStore } from "../../data/users.js";
 import { UsernameTakenError, GUEST_USER_ID } from "../../data/users.js";
 import type { SessionStore } from "../../data/sessions.js";
 import type { ApiKeyStore } from "../../data/api-keys.js";
-import type { AuditStore } from "../../data/audit.js";
+import type { AuditAction, AuditStore } from "../../data/audit.js";
 import { isCapability, BASIC_TIER_CAPABILITIES, type PermissionStore } from "../../data/permissions.js";
 import { extractSessionToken } from "../auth/validateSession.js";
 
@@ -22,7 +23,8 @@ export function createUsersRouter(
   audit: AuditStore,
   logger: Logger,
   permissions: PermissionStore,
-  apiKeys?: ApiKeyStore
+  apiKeys?: ApiKeyStore,
+  botManager?: Pick<BotManager, "getBot">,
 ): Router {
   const router = Router();
 
@@ -162,6 +164,7 @@ export function createUsersRouter(
     }
     // Only audit when the role actually changed
     if (targetBefore.role !== newRole) {
+      permissions.revokeTemporaryDj(targetId);
       try {
         audit.record({
           actorId: req.user!.id, actorUsername: req.user!.username,
@@ -214,6 +217,69 @@ export function createUsersRouter(
     }
     logger.info({ actorId: req.user!.id, targetUserId: user.id }, "User permissions changed");
     res.json({ success: true });
+  });
+
+  const requireDjGrantAdmin: RequestHandler<{ id: string }> = (req, res, next) => {
+    if (req.user?.role !== "admin" || req.authMethod !== "session") {
+      res.status(403).json({ error: "需要管理员网页登录" });
+      return;
+    }
+    if (users.findById(req.params.id)?.role !== "member") {
+      res.status(404).json({ error: "找不到成员" });
+      return;
+    }
+    next();
+  };
+
+  function auditDjChange(req: Request<{ id: string }>, action: AuditAction): void {
+    const target = users.findById(req.params.id)!;
+    try {
+      audit.record({
+        actorId: req.user!.id,
+        actorUsername: req.user!.username,
+        targetUserId: target.id,
+        targetUsername: target.username,
+        action,
+      });
+    } catch (err) {
+      logger.warn({ err, action }, "audit insert failed");
+    }
+  }
+
+  router.get("/:id/dj-grant", requireDjGrantAdmin, (req, res) => {
+    const serverTime = Date.now();
+    const userId = req.params.id;
+    res.json({
+      grant: permissions.getTemporaryDj(userId, serverTime),
+      bots: permissions.getBotAccess(userId),
+      serverTime,
+    });
+  });
+
+  router.put("/:id/dj-grant", requireDjGrantAdmin, (req, res) => {
+    const { botId, durationMinutes } = req.body ?? {};
+    if (typeof botId !== "string" || !botId || !Number.isSafeInteger(durationMinutes)
+      || durationMinutes < 1 || durationMinutes > 1440) {
+      res.status(400).json({ error: "请选择机器人，并输入 1–1440 分钟的有效时长" });
+      return;
+    }
+    const userId = req.params.id;
+    const bots = permissions.getBotAccess(userId);
+    if ((bots !== "all" && !bots.includes(botId)) || !botManager?.getBot(botId)) {
+      res.status(400).json({ error: "该机器人不在成员可访问的范围内" });
+      return;
+    }
+    const serverTime = Date.now();
+    const grant = { botId, expiresAt: serverTime + durationMinutes * 60_000 };
+    permissions.grantTemporaryDj(userId, grant);
+    auditDjChange(req, "user.dj_granted");
+    logger.info({ actorId: req.user!.id, userId, ...grant }, "Temporary DJ granted");
+    res.json({ grant, bots, serverTime });
+  });
+
+  router.delete("/:id/dj-grant", requireDjGrantAdmin, (req, res) => {
+    if (permissions.revokeTemporaryDj(req.params.id)) auditDjChange(req, "user.dj_revoked");
+    res.status(204).end();
   });
 
   return router;

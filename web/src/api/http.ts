@@ -1,5 +1,6 @@
 import router from '../router/index.js';
 import { useSession } from '../composables/useSession.js';
+import axios from 'axios';
 
 let installed = false;
 const nativeFetch: typeof window.fetch = window.fetch.bind(window);
@@ -42,6 +43,17 @@ function shouldTriggerRefresh(input: RequestInfo | URL): boolean {
 export function installApiClient(): void {
   if (installed) return;
   installed = true;
+  axios.interceptors.response.use(undefined, (error) => {
+    const req = error.config;
+    if (error.response?.status === 403 && req?.method !== 'get'
+      && /^\/api\/(player|saved-queues)\//.test(req?.url ?? '')) {
+      const session = useSession();
+      if (session.currentUser.value?.temporaryDj) {
+        void session.refreshPermissions().catch(() => {});
+      }
+    }
+    return Promise.reject(error);
+  });
   window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     return apiFetch(input, init ?? {});
   }) as typeof window.fetch;

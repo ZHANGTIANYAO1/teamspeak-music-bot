@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { createRoomRouter } from "./room.js";
+import { readRoomSettings } from "../../data/room-settings.js";
 import type { BotManager } from "../../bot/manager.js";
 import type { BotConfig, GuestModeConfig, SpotifyConfig, JellyfinConfig, SubsonicConfig, GateableProvider } from "../../data/config.js";
 import { saveConfig, GATEABLE_PROVIDERS, isProviderEnabled, mergeSubsonicConfig, subsonicRestUrl } from "../../data/config.js";
@@ -33,6 +35,7 @@ export function createBotRouter(
   subsonicProvider?: { configure(cfg: SubsonicConfig): void },
 ): Router {
   const router = Router();
+  router.use(createRoomRouter(botManager, botDb, config));
 
   // Masked spotify view shared by the GET response and the POST echo. The raw
   // clientSecret is write-only and NEVER serialized — only whether one is stored.
@@ -325,6 +328,9 @@ export function createBotRouter(
       if (hasIdle) bot.updateIdleTimeout(config.idleTimeoutMinutes);
       if (hasAutoPause) bot.updateAutoPause(config.autoPauseOnEmpty);
       if (hasVoiceDucking) bot.updateVoiceDucking(config.voiceDucking);
+      if (typeof req.body.savedQueuesEnabled === "boolean" || Array.isArray(req.body.enabledProviders) || hasLocalAudioEnabled || req.body.spotify) {
+        bot.updateRoomSettings?.(readRoomSettings(botDb, bot.id));
+      }
     }
 
     res.json({

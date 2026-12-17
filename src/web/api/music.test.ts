@@ -226,7 +226,12 @@ it("exposes Subsonic search, artists, covers and recent albums only when enabled
 
   config.enabledProviders = ["subsonic"];
   await request(app).get("/api/music/providers").expect(200, { enabled: ["subsonic", "local"], default: "subsonic" });
-  await request(app).get("/api/music/search/all?q=hello").expect(200, { songs: [song], albums: [], playlists: [], artists: [artist] });
+  const search = await request(app).get("/api/music/search/all?q=hello").expect(200);
+  expect(search.body).toMatchObject({ songs: [song], albums: [], playlists: [], artists: [artist] });
+  expect(search.body.sources).toEqual([{
+    platform: "subsonic", status: "success", elapsedMs: expect.any(Number),
+    counts: { songs: 1, albums: 0, playlists: 0, artists: 1 },
+  }]);
   await request(app).get(artistUrl).expect(200, { artist, songs: [song], albums: [] });
   expect(subsonic.getArtistDetail).toHaveBeenCalledWith(artist.id);
   await request(app).get(song.coverUrl).expect("Content-Type", /image\/png/).expect(200);
@@ -710,4 +715,62 @@ describe("music router GET /search/all artist aggregation", () => {
       { id: "2", name: "Q", avatarUrl: "", platform: "qq" },
     ]);
   });
+});
+
+describe("music router GET /search/all source outcomes", () => {
+  function mount({ localAudioEnabled = false } = {}) {
+    const netease = fakeProvider("netease");
+    const qq = fakeProvider("qq");
+    const bilibili = fakeProvider("bilibili");
+    const local = fakeProvider("local");
+    const config = getDefaultConfig();
+    config.enabledProviders = ["netease", "qq"];
+    config.localAudioEnabled = localAudioEnabled;
+    const app = express();
+    app.use("/api/music", createMusicRouter(netease, qq, bilibili, pino({ level: "silent" }), local, config));
+    return { app, netease, qq, bilibili, local };
+  }
+
+  it("returns the legacy arrays and distinguishes an empty result from a failed source", async () => {
+    const { app, qq, bilibili, local } = mount();
+    const secret = "provider-private-cookie";
+    vi.mocked(qq.search).mockRejectedValueOnce(new Error(secret));
+    const res = await request(app).get("/api/music/search/all?q=hello").expect(200);
+    const counts = { songs: 0, albums: 0, playlists: 0, artists: 0 };
+    expect(res.body).toEqual({
+      ...empty, artists: [], sources: [
+        { platform: "netease", status: "success", elapsedMs: expect.any(Number), counts },
+        { platform: "qq", status: "error", elapsedMs: expect.any(Number), counts },
+      ],
+    });
+    expect(res.text).not.toContain(secret);
+    expect(bilibili.search).not.toHaveBeenCalled();
+    expect(local.search).not.toHaveBeenCalled();
+  });
+
+  it("runs only the specified enabled sources on retry", async () => {
+    const { app, netease, qq, bilibili, local } = mount({ localAudioEnabled: true });
+    const res = await request(app).get("/api/music/search/all?q=hello&sources=qq,bilibili,qq").expect(200);
+    expect(res.body.sources.map((source: { platform: string }) => source.platform)).toEqual(["qq"]);
+    expect(qq.search).toHaveBeenCalledTimes(1);
+    expect(netease.search).not.toHaveBeenCalled();
+    expect(bilibili.search).not.toHaveBeenCalled();
+    expect(local.search).not.toHaveBeenCalled();
+    await request(app).get("/api/music/search/all?q=hello&sources=spotify").expect(400);
+    expect(qq.search).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns settled results when another provider exceeds its deadline", async () => {
+    const { app, netease, qq } = mount();
+    const song = { id: "1", name: "Song", artist: "Artist", album: "", coverUrl: "", duration: 42, platform: "netease" } as const;
+    vi.mocked(netease.search).mockResolvedValueOnce({ ...empty, songs: [song] });
+    vi.mocked(qq.search).mockReturnValueOnce(new Promise(() => {}));
+    const res = await request(app).get("/api/music/search/all?q=hello").expect(200);
+    expect(res.body.songs).toEqual([song]);
+    expect(res.body.sources).toMatchObject([
+      { platform: "netease", status: "success", counts: { songs: 1 } },
+      { platform: "qq", status: "timeout", counts: { songs: 0 } },
+    ]);
+    expect(res.body.sources[1].elapsedMs).toBeGreaterThan(res.body.sources[0].elapsedMs);
+  }, 10_000);
 });

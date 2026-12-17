@@ -31,7 +31,7 @@
         <div class="m-player-artist">{{ currentSong.artist }}</div>
       </div>
       <div class="m-player-controls" @click.stop>
-        <button v-if="can('player.control')" class="m-player-btn" @click="playerStore.prev()">
+        <button v-if="playerStore.canUsePlayback('player.control')" class="m-player-btn" @click="playerStore.prev()">
           <Icon icon="mdi:skip-previous" />
         </button>
         <button v-if="canTransport" class="m-player-btn" @click="playerStore.isPlaying ? playerStore.pause() : playerStore.resume()">
@@ -108,11 +108,11 @@ import BilibiliPartModal from './components/BilibiliPartModal.vue';
 
 const playerStore = usePlayerStore();
 const session = useSession();
-const { can, guestCan } = session;
+const { guestCan } = session;
 // Mobile mini-player transport gating — mirrors components/Player.vue.
-const canTransport = computed(() => can('player.control') || guestCan('transport'));
-const canSkip = computed(() => can('player.control') || guestCan('skip'));
-const canModeCtl = computed(() => can('player.control') || guestCan('playMode'));
+const canTransport = computed(() => playerStore.canUsePlayback('player.control') || guestCan('transport'));
+const canSkip = computed(() => playerStore.canUsePlayback('player.control') || guestCan('skip'));
+const canModeCtl = computed(() => playerStore.canUsePlayback('player.control') || guestCan('playMode'));
 const theme = computed(() => playerStore.theme);
 const accentStyle = computed(() => accentTokens(playerStore.accentColor));
 watch(() => `${session.currentUser.value?.id ?? ''}:${session.currentUser.value?.accentColor ?? ''}`, () => {
