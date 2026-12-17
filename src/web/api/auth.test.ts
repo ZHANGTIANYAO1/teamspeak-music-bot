@@ -4,7 +4,8 @@ import request from "supertest";
 import pino from "pino";
 import type { MusicProvider } from "../../music/provider.js";
 import type { QQMusicProvider } from "../../music/qq.js";
-import { getDefaultConfig, type JellyfinConfig } from "../../data/config.js";
+import { getDefaultConfig, type JellyfinConfig, type SubsonicConfig } from "../../data/config.js";
+import type { SubsonicProvider } from "../../music/subsonic.js";
 import { createAuthRouter } from "./auth.js";
 
 function fakeProvider(platform: MusicProvider["platform"]): MusicProvider {
@@ -71,6 +72,62 @@ describe("auth router POST /jellyfin/test", () => {
     const res = await request(app).post("/api/auth/jellyfin/test").send({});
     expect(res.status).toBe(403);
     expect(testConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe("auth router POST /subsonic/test", () => {
+  function mount(stored: Partial<SubsonicConfig> = {}, user: unknown = { role: "admin" }, withProvider = true) {
+    const config = getDefaultConfig();
+    Object.assign(config.subsonic, stored);
+    const testConnection = vi.fn().mockResolvedValue({ ok: true, serverName: "navidrome", version: "0.53.3" });
+    const subsonic = withProvider
+      ? ({ platform: "subsonic", testConnection } as unknown as Pick<SubsonicProvider, "getAuthStatus" | "testConnection">)
+      : undefined;
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => { (req as { user?: unknown }).user = user; next(); });
+    app.use(
+      "/api/auth",
+      createAuthRouter(
+        fakeProvider("netease"), fakeProvider("qq"), fakeProvider("bilibili"),
+        pino({ level: "silent" }), undefined, undefined, undefined, undefined, config, undefined, subsonic,
+      ),
+    );
+    return { app, testConnection };
+  }
+
+  it("reuses the stored password when the field is left blank", async () => {
+    const { app, testConnection } = mount({
+      serverUrl: "https://music.example.com", username: "bob", password: "stored-pw",
+    });
+    const res = await request(app).post("/api/auth/subsonic/test").send({ username: "bob", password: "" });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, serverName: "navidrome", version: "0.53.3" });
+    expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({
+      serverUrl: "https://music.example.com", username: "bob", password: "stored-pw",
+    }));
+  });
+
+  it("passes temporary credentials through untouched", async () => {
+    const { app, testConnection } = mount();
+    await request(app).post("/api/auth/subsonic/test")
+      .send({ serverUrl: "https://other.example.com", username: "alice", password: "fresh" });
+    expect(testConnection).toHaveBeenCalledWith(expect.objectContaining({
+      serverUrl: "https://other.example.com", username: "alice", password: "fresh",
+    }));
+  });
+
+  it("is 403 for a member lacking bot.manage", async () => {
+    const { app, testConnection } = mount({}, { role: "member", capabilities: new Set([]) });
+    const res = await request(app).post("/api/auth/subsonic/test").send({});
+    expect(res.status).toBe(403);
+    expect(testConnection).not.toHaveBeenCalled();
+  });
+
+  it("is 501 when no Subsonic provider is configured", async () => {
+    const { app } = mount({}, { role: "admin" }, false);
+    const res = await request(app).post("/api/auth/subsonic/test").send({});
+    expect(res.status).toBe(501);
   });
 });
 

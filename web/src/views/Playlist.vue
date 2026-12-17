@@ -99,7 +99,7 @@ async function playAll() {
 }
 
 onMounted(async () => {
-  const id = route.params.id as string;
+  const id = encodeURIComponent(route.params.id as string);
   const platform = (route.query.platform as string) || 'netease';
 
   const detailUrl = kind === 'album'

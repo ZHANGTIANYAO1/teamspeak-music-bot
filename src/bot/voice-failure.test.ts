@@ -18,6 +18,7 @@ function makeHarness(platform: "bilibili" | "spotify" = "bilibili") {
   let sidecarPauses = 0;
   const bot = Object.assign(new EventEmitter(), {
     logger, player, queue, tsClient, connected: true, autoPaused: true,
+    playResolvedStream: BotInstance.prototype["playResolvedStream"],
     streamRecovery: null, lifecycleGeneration: 0,
     spotifyController: Object.assign(new EventEmitter(), { pause: async () => { sidecarPauses++; } }),
   });

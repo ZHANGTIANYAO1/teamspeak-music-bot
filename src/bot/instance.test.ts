@@ -484,6 +484,7 @@ function makeResolveCtx(opts: {
     database: { addPlayHistory: vi.fn() },
     spotifyController: opts.controller,
     player: opts.player,
+    playResolvedStream: BotInstance.prototype["playResolvedStream"],
     getProviderFor: vi.fn(() => ({ getSongUrl: async () => ({ url: opts.url }) })),
     syncProfileToSong: vi.fn(async () => {}),
     emit: vi.fn(),
@@ -1940,6 +1941,7 @@ describe("resumeInterruptedStream — long B站 streams dying mid-play (#161)", 
       effectiveDuration: song.duration,
       streamRecovery: null,
       queue: { current: vi.fn(() => song) },
+      playResolvedStream: BotInstance.prototype["playResolvedStream"],
       player: {
         getElapsed: vi.fn(() => elapsed),
         getState: vi.fn(() => state),
@@ -2042,6 +2044,7 @@ describe("BotInstance trackEnd — stale playback sessions", () => {
     const advances: string[] = [];
     const ctx: any = {
       song, provider, player, connected: true, effectiveDuration: duration,
+      playResolvedStream: BotInstance.prototype["playResolvedStream"],
       lifecycleGeneration: 0,
       streamRecovery: null, queue: { current: () => current },
       spotifyController: new EventEmitter(), tsClient: { sendVoiceData: vi.fn() },

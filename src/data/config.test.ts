@@ -10,7 +10,7 @@ import {
   renameSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { getDefaultConfig, loadConfig, saveConfig, migrateLegacyConfig, defaultPlatform } from "./config.js";
+import { getDefaultConfig, loadConfig, saveConfig, migrateLegacyConfig, defaultPlatform, mergeSubsonicConfig } from "./config.js";
 
 // Wrap the fs functions config.ts uses in call-through spies so the atomic-write
 // and transient-read-error paths can be observed/forced. Everything else (mkdtemp,
@@ -25,6 +25,30 @@ vi.mock("node:fs", async (importOriginal) => {
     writeFileSync: vi.fn(actual.writeFileSync),
     renameSync: vi.fn(actual.renameSync),
   };
+});
+
+describe("mergeSubsonicConfig", () => {
+  const stored = { serverUrl: "https://music.example.com/library", username: "listener", password: "stored-password" };
+
+  it("keeps the saved password when the normalized server and username are unchanged", () => {
+    expect(mergeSubsonicConfig(stored, {})).toEqual(stored);
+    expect(mergeSubsonicConfig(stored, {
+      serverUrl: " https://music.example.com/library/rest/ ", username: " listener ", password: "",
+    })).toEqual({ ...stored, serverUrl: "https://music.example.com/library/rest" });
+  });
+
+  it.each([
+    { setting: "server host", input: { serverUrl: "https://other.example.com/library" } },
+    { setting: "server base path", input: { serverUrl: "https://music.example.com/other" } },
+    { setting: "username", input: { username: "other-listener" } },
+  ])("clears the saved password when only the $setting changes", ({ input }) => {
+    expect(mergeSubsonicConfig(stored, { ...input, password: "" })).toEqual({ ...stored, ...input, password: "" });
+  });
+
+  it("uses a supplied password for a changed account", () => {
+    const input = { username: "other-listener", password: " new password " };
+    expect(mergeSubsonicConfig(stored, input)).toEqual({ ...stored, ...input });
+  });
 });
 
 describe("config", () => {
@@ -121,10 +145,24 @@ describe("config", () => {
     }
   });
 
-  it("defaults to the online sources with jellyfin as opt-in (disabled)", () => {
+  it("defaults to the online sources with private libraries opt-in", () => {
     const config = getDefaultConfig();
     expect(config.enabledProviders).toEqual(["netease", "qq", "bilibili", "youtube", "kugou"]);
     expect(config.enabledProviders).not.toContain("jellyfin");
+    expect(config.enabledProviders).not.toContain("subsonic");
+  });
+
+  it("never infers Subsonic opt-in from credentials or a stale default", () => {
+    const path = join(makeTmpDir(), "config.json");
+    const subsonic = { serverUrl: "https://music.example", username: "alice", password: "test" };
+    for (const enabledProviders of [undefined, null, [], ["qq"]]) {
+      writeFileSync(path, JSON.stringify({ subsonic, enabledProviders, defaultPlatform: "subsonic" }));
+      const config = loadConfig(path);
+      expect(config.subsonic).toEqual(subsonic);
+      expect(config.enabledProviders).not.toContain("subsonic");
+      expect(config.defaultPlatform).toBeNull();
+      expect(defaultPlatform(config)).not.toBe("subsonic");
+    }
   });
 
   it("keeps pre-gating behavior for legacy configs without enabledProviders", () => {
@@ -229,6 +267,7 @@ describe("config", () => {
       bilibili: "high",
       kugou: "128",
       jellyfin: "direct",
+      subsonic: "direct",
     });
   });
 
@@ -250,6 +289,7 @@ describe("config", () => {
       bilibili: "high",
       kugou: "flac",
       jellyfin: "320",
+      subsonic: "higher",
     };
     saveConfig(path, config);
     const loaded = loadConfig(path);
@@ -271,6 +311,7 @@ describe("config", () => {
       bilibili: "high", // non-string → default
       kugou: "128", // missing → default
       jellyfin: "192",
+      subsonic: "direct",
     });
   });
 

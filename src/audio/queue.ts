@@ -1,3 +1,5 @@
+import type { Platform } from "../music/provider.js";
+
 export enum PlayMode {
   Sequential = "seq",
   Loop = "loop",
@@ -10,7 +12,7 @@ export interface QueuedSong {
   name: string;
   artist: string;
   album: string;
-  platform: "netease" | "qq" | "bilibili" | "youtube" | "local" | "kugou" | "spotify" | "jellyfin";
+  platform: Platform;
   url?: string; // resolved lazily at play time
   coverUrl: string;
   duration: number; // seconds

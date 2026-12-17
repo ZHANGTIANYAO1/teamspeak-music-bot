@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createOpusEncoder, PCM_FRAME_BYTES, type Encoder } from "./encoder.js";
 import type { Readable } from "node:stream";
 import type { Logger } from "../logger.js";
+import type { PlaybackHttpHeaders } from "../music/provider.js";
 import { collectFfmpegDiagnostics, type FfmpegDiagnostics } from "./ffmpeg-diagnostics.js";
 
 const require = createRequire(import.meta.url);
@@ -85,7 +86,7 @@ export function cleanupTempDir(dir: string): void {
   }
 }
 
-export function buildFfmpegArgs(url: string, seekSeconds: number): string[] {
+export function buildFfmpegArgs(url: string, seekSeconds: number, httpHeaders?: PlaybackHttpHeaders): string[] {
   const args: string[] = ["-nostats"];
   let httpHostname: string | null = null;
   try {
@@ -102,7 +103,14 @@ export function buildFfmpegArgs(url: string, seekSeconds: number): string[] {
       domain => httpHostname === domain || httpHostname.endsWith(`.${domain}`),
     );
 
-  if (isBilibili) {
+  // Provider-supplied headers are used for finite Subsonic HTTP files.
+  const finiteProviderStream = isHttp && httpHeaders !== undefined;
+  if (finiteProviderStream) {
+    args.push(
+      "-protocol_whitelist", "http,https,tcp,tls,httpproxy",
+      "-user_agent", httpHeaders.userAgent, "-headers", `Accept: ${httpHeaders.accept}\r\n`,
+    );
+  } else if (isBilibili) {
     args.push(
       "-headers",
       `Referer: https://www.bilibili.com\r\nUser-Agent: ${BROWSER_UA}\r\n`,
@@ -115,17 +123,16 @@ export function buildFfmpegArgs(url: string, seekSeconds: number): string[] {
   }
 
   if (isHttp) {
+    args.push("-reconnect", "1");
+    if (!finiteProviderStream) {
+      // Some CDNs close the connection before the song is over (#89).
+      // For finite library files, a real EOF must reach the player promptly.
+      args.push("-reconnect_at_eof", "1", "-reconnect_streamed", "1");
+    }
     args.push(
-      "-reconnect", "1",
-      // Long B站 streams sit on a CDN whose session/token can close the
-      // connection mid-file (premature EOF). Without this, FFmpeg treats that
-      // EOF as end-of-input and stops ~partway through (see #89); with it, it
-      // re-issues a Range request from the current offset to finish the stream.
-      "-reconnect_at_eof", "1",
-      "-reconnect_streamed", "1",
       "-reconnect_delay_max", "30",
       "-reconnect_on_network_error", "1",
-      "-reconnect_on_http_error", "4xx,5xx",
+      "-reconnect_on_http_error", finiteProviderStream ? "5xx" : "4xx,5xx",
     );
   }
   // B站's CDN serves Range requests, so seek input-side: FFmpeg jumps straight
@@ -180,8 +187,8 @@ export function volumeToFactor(volume: number): number {
 }
 
 export interface PlayerEvents {
-  frame: (opusFrame: Buffer) => void;
-  trackEnd: () => void;
+  frame: (opusFrame: Buffer, decodedMs?: number) => void;
+  trackEnd: (reason?: "clean-eof") => void;
   error: (err: Error) => void;
 }
 
@@ -218,12 +225,14 @@ export class AudioPlayer extends EventEmitter {
   private frameLoopRunning = false;
   private nextFrameTime = 0;
   private currentUrl = "";
+  private currentHttpHeaders?: PlaybackHttpHeaders;
   private seekOffset = 0;
   private framesPlayed = 0;
   private sessionId = 0;
   private static readonly BUFFER_HIGH_WATER = 640 * 1024;
   private static readonly BUFFER_LOW_WATER = 256 * 1024;
   private ffmpegPaused = false;
+  private ffmpegExitedCleanly = false;
   private spawnFailed = false;
   private consecutiveFailures = 0;
   private static readonly MAX_CONSECUTIVE_FAILURES = 3;
@@ -262,12 +271,13 @@ export class AudioPlayer extends EventEmitter {
     this.logger = logger;
   }
 
-  play(url: string, seekSeconds = 0, songDuration = 0): void {
+  play(url: string, seekSeconds = 0, songDuration = 0, httpHeaders?: PlaybackHttpHeaders): void {
     // 1. 停止当前所有播放，自增 sessionId 屏蔽旧回调 （
     this.stop(true);
 
     const currentSessionId = this.sessionId; 
     this.currentUrl = url;
+    this.currentHttpHeaders = httpHeaders;
     this.seekOffset = seekSeconds;
     this.framesPlayed = 0;
     this.healthyFrames = 0;
@@ -283,12 +293,12 @@ export class AudioPlayer extends EventEmitter {
       return;
     }
 
-    if (shouldUsePowerShellDownload(url)) {
+    if (!httpHeaders && shouldUsePowerShellDownload(url)) {
       this.playViaPowerShellDownload(url, seekSeconds, currentSessionId);
       return;
     }
 
-    const args = buildFfmpegArgs(url, seekSeconds);
+    const args = buildFfmpegArgs(url, seekSeconds, httpHeaders);
 
     const ffmpegBin = getFfmpegCommand();
     this.ffmpeg = spawn(ffmpegBin, args, { stdio: ["ignore", "pipe", "pipe"] });
@@ -321,6 +331,7 @@ export class AudioPlayer extends EventEmitter {
       // 只有当前会话的进程结束才置空变量
       if (this.sessionId === currentSessionId) {
         this.ffmpeg = null;
+        this.ffmpegExitedCleanly = code === 0 && signal === null;
       }
     });
 
@@ -458,6 +469,7 @@ export class AudioPlayer extends EventEmitter {
       if (currentPid) globalActivePids.delete(currentPid);
       if (this.sessionId === sessionId) {
         this.ffmpeg = null;
+        this.ffmpegExitedCleanly = code === 0 && signal === null;
         if (this.currentTempDir === tempDirToCleanup) this.currentTempDir = null;
       }
       if (tempDirToCleanup) cleanupTempDir(tempDirToCleanup);
@@ -513,6 +525,7 @@ export class AudioPlayer extends EventEmitter {
     this.onExternalEnd = opts.onExternalEnd ?? null;
     // Leave this.ffmpeg = null; clear currentUrl so seek() cannot respawn ffmpeg.
     this.currentUrl = "";
+    this.currentHttpHeaders = undefined;
     this.seekOffset = 0;
     this.framesPlayed = 0;
     this.healthyFrames = 0;
@@ -652,8 +665,10 @@ export class AudioPlayer extends EventEmitter {
 
     this.ffmpegPaused = false;
     this.spawnFailed = false;
+    this.ffmpegExitedCleanly = false;
     this.state = "idle";
     this.currentUrl = "";
+    this.currentHttpHeaders = undefined;
     this.seekOffset = 0;
     this.framesPlayed = 0;
     this.healthyFrames = 0;
@@ -809,7 +824,7 @@ export class AudioPlayer extends EventEmitter {
         this.state = "idle";
         if (!this.spawnFailed) {
           this.consecutiveFailures = 0;
-          this.emit("trackEnd");
+          this.emit("trackEnd", this.ffmpegExitedCleanly ? "clean-eof" : undefined);
         }
         return;
       }
@@ -841,7 +856,7 @@ export class AudioPlayer extends EventEmitter {
     try {
       const adjusted = this.applyVolume(pcmFrame);
       const opusFrame = this.encoder.encode(adjusted);
-      this.emit("frame", opusFrame);
+      this.emit("frame", opusFrame, FRAME_DURATION_MS);
       this.framesPlayed++;
       this.healthyFrames++;
       if (this.healthyFrames >= AudioPlayer.HEALTHY_FRAME_RESET) {
@@ -945,7 +960,7 @@ export class AudioPlayer extends EventEmitter {
     if (this.externalMode) return;
     if (this.currentUrl && Number.isFinite(seconds) && seconds >= 0) {
       const paused = this.state === "paused";
-      this.play(this.currentUrl, seconds, this.currentSongDuration);
+      this.play(this.currentUrl, seconds, this.currentSongDuration, this.currentHttpHeaders);
       if (paused && this.state === "playing") this.pause();
     }
   }

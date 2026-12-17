@@ -54,6 +54,19 @@ describe("BotProfileManager custom avatar precedence", () => {
   let ts: ReturnType<typeof makeMockTs>;
   beforeEach(() => { ts = makeMockTs(); });
 
+  it("never bypasses the Subsonic resolver for rejected or disabled artwork", async () => {
+    const resolve = vi.fn(() => undefined);
+    const profile = new BotProfileManager(ts, noopLogger, cfgOn, "Bot", resolve);
+    const download = vi.spyOn(profile as any, "downloadImage").mockResolvedValue(null);
+    const coverUrl = "https://music.example/cover";
+    await profile.onSongChange({ ...fakeSong, platform: "subsonic", coverUrl });
+    expect(resolve).toHaveBeenCalledWith(coverUrl);
+    expect(download).not.toHaveBeenCalled();
+    await profile.onSongChange({ ...fakeSong, coverUrl });
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(download).toHaveBeenCalledTimes(1);
+  });
+
   it("setCustomAvatar uploads immediately on a fresh idle bot (sync on)", async () => {
     const pm = new BotProfileManager(ts as any, noopLogger, cfgOn, "Bot");
     pm.setCustomAvatar(Buffer.from([1, 2, 3]));

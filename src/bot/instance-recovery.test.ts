@@ -95,10 +95,170 @@ function makeMusicBot(platform: Platform = "netease") {
   return bot;
 }
 
+function makeSubsonicBot(duration = 240) {
+  const bot = makeMusicBot("subsonic");
+  const song = bot.queue.current();
+  song.duration = duration;
+  delete song.url;
+  bot.config.enabledProviders = ["subsonic"];
+  bot.profileManager.onSongChange = vi.fn(async () => {});
+  bot.voteSkipUsers = new Set();
+  bot.database = { addPlayHistory: vi.fn() };
+  const report = vi.fn<(submission: boolean) => Promise<void>>().mockResolvedValue(undefined);
+  bot.subsonicProvider = { createScrobble: vi.fn(() => report) };
+  bot.tsClient.sendVoiceData.mockReturnValue("accepted");
+  const frame = Buffer.from("opus");
+  return {
+    bot, song, report, frame,
+    async start() {
+      const playback = bot.resolveAndPlay(song);
+      await vi.advanceTimersByTimeAsync(120);
+      expect(await playback).toBe(true);
+    },
+    sendFrames(count: number) {
+      for (let i = 0; i < count; i++) bot.player.emit("frame", frame, 20);
+    },
+  };
+}
+
 beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
 
 describe("finite music CDN recovery", () => {
+  it("does not expose -u or allow a stale search or saved entry until explicitly enabled", async () => {
+    const { bot, song } = makeSubsonicBot();
+    bot.subsonicProvider.getSongUrl = bot.provider.getSongUrl;
+    bot.getProviderFor = BotInstance.prototype.getProviderFor;
+    bot.config.commandPrefix = "!";
+    bot.config.spotify = { enabled: false };
+    bot.config.enabledProviders = ["netease"];
+    expect(bot.cmdHelp()).not.toContain("-u=subsonic");
+    expect(() => bot.getProvider(new Set(["u"]))).toThrow(/未启用/);
+    expect(await bot.resolveAndPlay(song)).toBe(false);
+    expect(bot.subsonicProvider.getSongUrl).not.toHaveBeenCalled();
+    bot.config.enabledProviders.push("subsonic");
+    expect(bot.getProvider(new Set(["u"]))).toBe(bot.subsonicProvider);
+    expect(bot.cmdHelp()).toContain("-u=subsonic");
+    bot.lastSearchResults = [song];
+    bot.invalidateSubsonicPlayback();
+    expect(bot.lastSearchResults).toEqual([]);
+  });
+
+  it("stops a disabled Subsonic stream without dropping the queue or reporting more plays", async () => {
+    const { bot, song, start, sendFrames, report } = makeSubsonicBot();
+    await start();
+    bot.config.enabledProviders = [];
+    bot.invalidateSubsonicPlayback();
+    expect(bot.player.getState()).toBe("idle");
+    expect(bot.queue.current()).toBe(song);
+    expect(bot.currentStream).toBeUndefined();
+    sendFrames(1);
+    expect(report).not.toHaveBeenCalled();
+    expect(await bot.resumeInterruptedStream()).toBe(false);
+  });
+
+  it("discards a pending stream URL when the operator disables or replaces the library", async () => {
+    const { bot, song } = makeSubsonicBot();
+    const result = deferred<{ url: string }>();
+    bot.provider.getSongUrl.mockReturnValue(result.promise);
+    const pending = bot.resolveAndPlay(song);
+    bot.invalidateSubsonicPlayback();
+    result.resolve({ url: "https://music.example/old" });
+    await vi.advanceTimersByTimeAsync(120);
+    expect(await pending).toBe(false);
+    expect(bot.player.play).not.toHaveBeenCalled();
+  });
+
+  it("keeps Subsonic credentials outside queue state and renews the selected quality", async () => {
+    const { bot, song, report, frame, start, sendFrames } = makeSubsonicBot();
+    const httpHeaders = { userAgent: "tsmusicbot/1.0", accept: "application/json, */*" };
+    bot.provider.getSongUrl.mockResolvedValueOnce({ url: "https://server.test/rest/stream.view?t=first&s=salt", httpHeaders, quality: "higher" });
+    await start();
+    expect(bot.player.play).toHaveBeenLastCalledWith("https://server.test/rest/stream.view?t=first&s=salt", 0, 240, httpHeaders);
+    expect(song.url).toBeUndefined();
+    expect(report).not.toHaveBeenCalled();
+    bot.tsClient.sendVoiceData.mockReturnValueOnce("accepted").mockReturnValueOnce("retrying");
+    bot.player.emit("frame", frame);
+    sendFrames(1);
+    expect(report).not.toHaveBeenCalled();
+    sendFrames(3_000);
+    expect(report.mock.calls).toEqual([[false]]);
+
+    bot.provider.getSongUrl.mockResolvedValueOnce({ url: "https://server.test/rest/stream.view?t=second&s=next", httpHeaders });
+    bot.player.state = "idle";
+    bot.player.elapsed = 60.28;
+    bot.player.emit("trackEnd");
+    await flush();
+    expect(bot.provider.getSongUrl).toHaveBeenLastCalledWith(song.id, "higher", { refresh: true });
+    expect(bot.player.play).toHaveBeenLastCalledWith("https://server.test/rest/stream.view?t=second&s=next", 60.28, 240, httpHeaders);
+    expect(bot.queue.current().url).toBeUndefined();
+    // A seek changes the playhead, while the report counts only delivered audio.
+    bot.player.elapsed = 190;
+    sendFrames(2_999);
+    await flush();
+    expect(report.mock.calls).toEqual([[false]]);
+    sendFrames(1);
+    await flush();
+    sendFrames(5);
+    expect(bot.subsonicProvider.createScrobble).toHaveBeenCalledExactlyOnceWith(song.id);
+    expect(report.mock.calls).toEqual([[false], [true]]);
+  });
+
+  it.each([45, 0])("uses the 30-second floor for a duration of %s seconds", async (duration) => {
+    const { bot, report, start, sendFrames } = makeSubsonicBot(duration);
+    await start();
+    sendFrames(1_499);
+    bot.player.state = "paused";
+    sendFrames(3);
+    await flush();
+    expect(report.mock.calls).toEqual([[false]]);
+    bot.player.state = "playing";
+    sendFrames(1);
+    await flush();
+    expect(report.mock.calls).toEqual([[false], [true]]);
+  });
+
+  it("counts a 20-minute Subsonic track after four minutes of listening", async () => {
+    const { report, start, sendFrames } = makeSubsonicBot(20 * 60);
+    await start();
+    sendFrames(11_999);
+    await flush();
+    expect(report.mock.calls).toEqual([[false]]);
+
+    sendFrames(1);
+    await flush();
+    sendFrames(5);
+    expect(report.mock.calls).toEqual([[false], [true]]);
+  });
+
+  it("starts a new report and listening clock when a track is replayed after an early skip", async () => {
+    const { report, start, sendFrames } = makeSubsonicBot(45);
+    await start();
+    sendFrames(100);
+    await start();
+    sendFrames(1_499);
+    await flush();
+    expect(report.mock.calls).toEqual([[false], [false]]);
+    sendFrames(1);
+    await flush();
+    expect(report.mock.calls).toEqual([[false], [false], [true]]);
+  });
+
+  it.each([
+    [100, "clean-eof", false],
+    [980, undefined, false],
+    [980, "clean-eof", true],
+  ] as const)("counts a short track only after near-complete listening and a clean EOF (%s frames, %s)", async (frames, reason, counted) => {
+    const { bot, report, start, sendFrames } = makeSubsonicBot(20);
+    await start();
+    sendFrames(frames);
+    bot.player.elapsed = 20;
+    bot.player.state = "idle";
+    bot.player.emit("trackEnd", reason);
+    await flush();
+    expect(report.mock.calls).toEqual(counted ? [[false], [true]] : [[false]]);
+  });
+
   it.each(["netease", "qq", "kugou"] as const)("resumes %s at the real playback position", async platform => {
     const bot = makeMusicBot(platform);
     bot.player.emit("trackEnd");
