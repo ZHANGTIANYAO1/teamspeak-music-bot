@@ -28,6 +28,7 @@ RUN npm run build
 # Install production dependencies (with native addons compiled) in the builder
 # so we don't need build tools in the production image.
 RUN rm -rf node_modules && npm ci --production && npm cache clean --force
+RUN npm run enable:encrypted-voice
 
 # --- Stage 2: Production image ---
 FROM node:22-slim

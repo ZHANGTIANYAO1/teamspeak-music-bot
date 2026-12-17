@@ -25,6 +25,8 @@ services:
     restart: unless-stopped
     environment:
       - NODE_ENV=production
+      # 服务器或目标频道要求语音加密时，取消下一行的注释。
+      # - TEAMSPEAK_ENCRYPTED_VOICE=1
 
 volumes:
   tsmusicbot-data:
