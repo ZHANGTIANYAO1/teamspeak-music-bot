@@ -211,6 +211,9 @@ export function createBotRouter(
         for (const f of GUEST_PERMISSION_FLAGS) {
           if (typeof guestMode.permissions[f] === "boolean") {
             gm.permissions[f] = guestMode.permissions[f];
+          } else if (f === "uploadLocalAudio" && Object.hasOwn(guestMode.permissions, f)) {
+            // A malformed opt-in must fail closed, while an omitted flag is a partial edit.
+            gm.permissions[f] = false;
           }
         }
       }

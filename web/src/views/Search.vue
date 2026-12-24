@@ -44,7 +44,7 @@
       </div>
 
       <div
-        v-if="localAudioEnabled"
+        v-if="canUpload"
         class="local-upload"
         :class="{ dragging: isDragging, uploading }"
         @dragenter.prevent="isDragging = true"
@@ -55,7 +55,7 @@
         <Icon icon="mdi:tray-arrow-up" class="upload-icon" />
         <div class="upload-copy">
           <div class="upload-title">拖拽本地音频 / 视频到这里上传</div>
-          <div class="upload-subtitle">音频支持 mp3、flac、wav、m4a、ogg、opus、aac、webm 等，视频支持 mp4、mov、avi、mkv、flv、wmv 等（只取其中的音轨播放）；上传后可直接播放或加入队列</div>
+          <div class="upload-subtitle">音频支持 mp3、flac、wav、m4a、ogg、opus、aac、webm 等，视频支持 mp4、mov、avi、mkv、flv、wmv 等（仅提取音轨）。播放和加入队列需要相应权限。</div>
         </div>
         <button class="upload-btn" :disabled="uploading" @click="fileInput?.click()">
           {{ uploading ? '上传中...' : '选择文件' }}
@@ -69,14 +69,14 @@
           @change="handleFileSelect"
         />
       </div>
-      <div v-else class="local-upload disabled">
+      <div v-else-if="hasUploadPermission && store.enabledProviders.length" class="local-upload disabled">
         <Icon icon="mdi:music-off" class="upload-icon" />
         <div class="upload-copy">
           <div class="upload-title">本地音频播放已关闭</div>
-          <div class="upload-subtitle">管理员可在「设置 → 行为设置 → 本地音频播放」中开启。</div>
+          <div class="upload-subtitle">管理员可在「设置 → 播放与音质 → 本地音频播放」中开启。</div>
         </div>
       </div>
-      <div v-if="uploadMessage" class="upload-message" :class="uploadMessageType">{{ uploadMessage }}</div>
+      <div v-if="canUpload && uploadMessage" class="upload-message" :class="uploadMessageType">{{ uploadMessage }}</div>
     </div>
 
     <div v-if="loading" class="loading" role="status">搜索中...</div>
@@ -287,6 +287,7 @@ import { usePlayerStore } from '../stores/player.js';
 import type { Song } from '../stores/player.js';
 import SongCard from '../components/SongCard.vue';
 import CoverArt from '../components/CoverArt.vue';
+import { useLocalUpload } from './useLocalUpload.js';
 import { mergeDedup, hasMore, nextOffset } from './searchPagination.js';
 import { createSearchRequests, failedSearchSources, updateSearchSourceStatuses, type SearchSource, type SearchSourceStatus } from './searchRequest.js';
 import {
@@ -351,11 +352,13 @@ const retrying = ref(false);
 const searchError = ref('');
 const searchRequests = createSearchRequests();
 const uploading = ref(false);
-const isDragging = ref(false);
 const uploadMessage = ref('');
 const uploadMessageType = ref<'info' | 'error'>('info');
 const fileInput = ref<HTMLInputElement | null>(null);
-const localAudioEnabled = ref(true);
+// Guests cannot read /api/bot/settings. The providers list includes the global local switch.
+const localAudioEnabled = computed(() => store.enabledProviders.includes('local'));
+const { hasUploadPermission, canUpload, isDragging, handleDrop, handleFileSelect } =
+  useLocalUpload(localAudioEnabled, uploadLocalFiles);
 
 const filteredSongs = computed(() =>
   allSongs.value.filter((s) => s.platform === selectedSource.value)
@@ -392,7 +395,7 @@ function resultCount({ counts }: SearchSourceStatus): number {
 
 /** Snap a disabled/stale selection to the configured default (or first enabled). */
 function fixupSelectedSource() {
-  if (selectedSource.value === 'local' || sourceEnabled(selectedSource.value)) return;
+  if (sourceEnabled(selectedSource.value)) return;
   const def = store.defaultSource as SearchSource;
   selectedSource.value = SEARCH_SOURCES.includes(def) && sourceEnabled(def)
     ? def
@@ -647,11 +650,6 @@ function isMediaFile(file: File): boolean {
 }
 
 async function uploadLocalFiles(fileList: File[]) {
-  if (!localAudioEnabled.value) {
-    uploadMessageType.value = 'error';
-    uploadMessage.value = '本地音频播放已关闭';
-    return;
-  }
   const candidates = fileList.filter(isMediaFile);
   if (candidates.length === 0) {
     uploadMessageType.value = 'error';
@@ -678,6 +676,8 @@ async function uploadLocalFiles(fileList: File[]) {
   const uploaded: Song[] = [];
   const failed: string[] = oversize.map((f) => `${f.name}: 超过 ${UPLOAD_MAX_MB} MB 上限`);
   for (const [i, file] of files.entries()) {
+    // The session may have refreshed while the previous file was uploading.
+    if (!canUpload.value) break;
     // Videos are orders of magnitude bigger than the audio files this used to
     // handle (#149), so a silent "正在上传..." can sit there for minutes and
     // look hung. Report per-file percentage while the bytes are in flight, and
@@ -729,18 +729,6 @@ async function uploadLocalFiles(fileList: File[]) {
   uploading.value = false;
 }
 
-function handleDrop(event: DragEvent) {
-  isDragging.value = false;
-  const files = Array.from(event.dataTransfer?.files ?? []);
-  uploadLocalFiles(files);
-}
-
-function handleFileSelect(event: Event) {
-  const input = event.target as HTMLInputElement;
-  uploadLocalFiles(Array.from(input.files ?? []));
-  input.value = '';
-}
-
 function badgeLabel(platform: string): string {
   if (platform === 'qq') return 'QQ';
   if (platform === 'bilibili') return 'B站';
@@ -763,20 +751,7 @@ function badgeClass(platform: string): string {
   return 'badge-netease';
 }
 
-async function loadLocalAudioSetting() {
-  try {
-    const res = await axios.get('/api/bot/settings');
-    localAudioEnabled.value = res.data.localAudioEnabled ?? true;
-    if (!localAudioEnabled.value && selectedSource.value === 'local') {
-      selectedSource.value = 'netease';
-    }
-  } catch {
-    // Guests may not be allowed to read settings; backend still enforces the switch.
-  }
-}
-
 onMounted(async () => {
-  loadLocalAudioSetting();
   historyEntries.value = loadHistory();
   if (query.value) doSearch();
   await store.fetchProviders();

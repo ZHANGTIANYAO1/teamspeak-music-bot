@@ -256,6 +256,7 @@ export function getDefaultConfig(): BotConfig {
       bots: "all",
       permissions: {
         addToQueue: true,
+        uploadLocalAudio: false,
         playNext: false,
         playNow: false,
         skip: false,

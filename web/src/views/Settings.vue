@@ -1010,7 +1010,7 @@
       <label class="profile-toggle behavior-toggle">
         <div class="profile-toggle-text">
           <div class="profile-toggle-label">本地音频播放</div>
-          <div class="profile-toggle-hint">开启后允许在搜索页拖拽/选择本地音频上传并播放；关闭后会拒绝新的本地上传和本地歌曲播放请求。</div>
+          <div class="profile-toggle-hint">关闭后会拒绝本地文件上传和本地歌曲播放。开启后，游客仍需单独获得「上传本地音频」权限。</div>
         </div>
         <input
           v-model="localAudioEnabled"
@@ -1085,6 +1085,7 @@
 
       <div v-if="guestMode.enabled" class="perm-group">
         <div class="perm-group-title">游客权限</div>
+        <p class="profile-section-hint">「上传本地音频」也允许上传视频提取音轨。加入队列和播放需分别授权。</p>
         <div class="perm-checks">
           <label v-for="f in GUEST_FLAGS" :key="f.token" class="perm-check">
             <input type="checkbox" v-model="guestMode.permissions[f.token]" />
@@ -2266,6 +2267,7 @@ function handleSpotifyRedirect() {
 // --- Guest mode (admin only) ---
 const GUEST_FLAGS: { token: string; label: string }[] = [
   { token: 'addToQueue', label: '添加到队列末尾' },
+  { token: 'uploadLocalAudio', label: '上传本地音频' },
   { token: 'playNext', label: '添加到下一首' },
   { token: 'playNow', label: '立即播放（不清空队列）' },
   { token: 'skip', label: '跳过当前歌曲' },
@@ -2278,7 +2280,7 @@ const guestMode = reactive<{ enabled: boolean; botsAll: boolean; selectedBotIds:
   enabled: false,
   botsAll: true,
   selectedBotIds: [],
-  permissions: { addToQueue: true, playNext: false, playNow: false, skip: false, transport: false, removeClear: false, playMode: false, playCollection: false },
+  permissions: { addToQueue: true, uploadLocalAudio: false, playNext: false, playNow: false, skip: false, transport: false, removeClear: false, playMode: false, playCollection: false },
 });
 const guestSaving = ref(false);
 
@@ -2288,7 +2290,7 @@ function applyGuestModeFromServer(gm: any) {
   guestMode.botsAll = gm.bots === 'all';
   guestMode.selectedBotIds = Array.isArray(gm.bots) ? [...gm.bots] : [];
   for (const f of GUEST_FLAGS) {
-    guestMode.permissions[f.token] = Boolean(gm.permissions?.[f.token]);
+    guestMode.permissions[f.token] = gm.permissions?.[f.token] === true;
   }
 }
 

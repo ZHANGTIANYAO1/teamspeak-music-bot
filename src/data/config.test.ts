@@ -410,6 +410,7 @@ describe("guestMode config", () => {
     expect(c.guestMode.enabled).toBe(false);
     expect(c.guestMode.bots).toBe("all");
     expect(c.guestMode.permissions).toEqual({
+      uploadLocalAudio: false,
       addToQueue: true, playNext: false, playNow: false,
       skip: false, transport: false, removeClear: false, playMode: false,
       playCollection: false,
@@ -425,6 +426,7 @@ describe("guestMode config", () => {
     expect(c.guestMode.bots).toBe("all"); // back-filled
     expect(c.guestMode.permissions.playNext).toBe(true);
     expect(c.guestMode.permissions.addToQueue).toBe(true); // back-filled default
+    expect(c.guestMode.permissions.uploadLocalAudio).toBe(false);
     expect(c.guestMode.permissions.skip).toBe(false); // back-filled default
     rmSync(dir, { recursive: true, force: true });
   });
@@ -458,6 +460,10 @@ describe("guestMode config", () => {
   });
 
   describe("permissions coercion", () => {
+    it.each([1, "true", null, {}, [true]].map(value => [value]))("does not enable uploads for invalid value %j", (uploadLocalAudio) => {
+      const gm = loadGuestMode({ guestMode: { permissions: { addToQueue: true, uploadLocalAudio } } });
+      expect(gm.permissions.uploadLocalAudio).toBe(false);
+    });
     it("a non-boolean truthy flag is coerced to false; a real true stays true", () => {
       const gm = loadGuestMode({ guestMode: { permissions: { skip: 1, playNext: true } } });
       expect(gm.permissions.skip).toBe(false);
@@ -467,6 +473,7 @@ describe("guestMode config", () => {
       const gm = loadGuestMode({ guestMode: { permissions: "hacked" } });
       // all known flags present at their defaults
       expect(gm.permissions).toEqual({
+        uploadLocalAudio: false,
         addToQueue: true, playNext: false, playNow: false,
         skip: false, transport: false, removeClear: false, playMode: false,
         playCollection: false,

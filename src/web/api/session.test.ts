@@ -303,7 +303,8 @@ describe("session router — guest mode", () => {
     const { app } = makeApp({
       guestEnabled: true,
       guestPermissions: {
-        addToQueue: true,
+        addToQueue: false,
+        uploadLocalAudio: true,
         playNext: true,
         playNow: false,
         skip: false,
@@ -320,7 +321,8 @@ describe("session router — guest mode", () => {
     const cookie = login.headers["set-cookie"];
     const me = await request(app).get("/api/session/me").set("Cookie", cookie);
     expect(me.body.role).toBe("guest");
-    expect(me.body.guest.addToQueue).toBe(true);
+    expect(me.body.guest.addToQueue).toBe(false);
+    expect(me.body.guest.uploadLocalAudio).toBe(true);
     expect(me.body.guest.playNext).toBe(true);
     expect(me.body.capabilities).toEqual([]);
     expect(me.body.accentColor).toBeNull();

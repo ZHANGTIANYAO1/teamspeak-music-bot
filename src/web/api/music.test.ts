@@ -11,7 +11,7 @@ import type { MusicProvider, SearchResult } from "../../music/provider.js";
 import { SubsonicProvider } from "../../music/subsonic.js";
 import { getDefaultConfig, loadConfig, type BotConfig } from "../../data/config.js";
 import { createDatabase, type BotDatabase } from "../../data/database.js";
-import { createUserStore } from "../../data/users.js";
+import { createUserStore, GUEST_USER_ID } from "../../data/users.js";
 import { createSessionStore } from "../../data/sessions.js";
 import { createPermissionStore } from "../../data/permissions.js";
 import { createRequireAuth } from "../middleware/requireAuth.js";
@@ -401,6 +401,7 @@ describe("music router POST /quality — persistence (#125)", () => {
 // and the handler answered 400 "raw audio body is required".
 describe("music router POST /local/upload — content types and size cap (#149)", () => {
   let app: express.Express;
+  let config: BotConfig;
   let botDb: BotDatabase;
   let cookie: string;
   let uploadAudio: ReturnType<typeof vi.fn>;
@@ -418,13 +419,14 @@ describe("music router POST /local/upload — content types and size cap (#149)"
     }));
     const local = { platform: "local", search: vi.fn().mockResolvedValue(empty), uploadAudio } as unknown as MusicProvider;
 
+    config = getDefaultConfig();
     app = express();
     app.use(express.json());
     app.use(cookieParser());
-    app.use("/api", createRequireAuth(sessions, createPermissionStore(botDb.db), () => getDefaultConfig().guestMode));
+    app.use("/api", createRequireAuth(sessions, createPermissionStore(botDb.db), () => config.guestMode));
     app.use("/api/music", createMusicRouter(
       fakeProvider("netease"), fakeProvider("qq"), fakeProvider("bilibili"),
-      pino({ level: "silent" }), local, getDefaultConfig(),
+      pino({ level: "silent" }), local, config,
     ));
   });
 
@@ -437,6 +439,47 @@ describe("music router POST /local/upload — content types and size cap (#149)"
       .set("Content-Type", contentType)
       .set("X-Filename", encodeURIComponent(name))
       .send(body);
+
+  it.each([
+    { addToQueue: true, uploadLocalAudio: false, status: 403 },
+    { addToQueue: false, uploadLocalAudio: false, status: 403 },
+    { addToQueue: false, uploadLocalAudio: true, status: 200 },
+    { addToQueue: true, uploadLocalAudio: true, status: 200 },
+  ])("guest audio and video uploads with %o", async ({ addToQueue, uploadLocalAudio, status }) => {
+    config.guestMode.enabled = true;
+    Object.assign(config.guestMode.permissions, { addToQueue, uploadLocalAudio });
+    cookie = `${SESSION_COOKIE_NAME}=${createSessionStore(botDb.db).createSession(GUEST_USER_ID).token}`;
+    await post("audio/mpeg", Buffer.from("audio"), "song.mp3").expect(status);
+    await post("video/mp4", Buffer.from("video")).expect(status);
+    expect(uploadAudio).toHaveBeenCalledTimes(status === 200 ? 2 : 0);
+
+    if (!uploadLocalAudio) {
+      // The raw parser rejects unknown encodings with 415 if it runs before authorization.
+      await post("audio/mpeg", Buffer.from("audio")).set("Content-Encoding", "invalid").expect(403);
+    }
+  });
+
+  it("reports a disabled local source to guests and blocks even permitted uploads", async () => {
+    config.guestMode.enabled = true;
+    config.guestMode.permissions.uploadLocalAudio = true;
+    config.localAudioEnabled = false;
+    cookie = `${SESSION_COOKIE_NAME}=${createSessionStore(botDb.db).createSession(GUEST_USER_ID).token}`;
+    const providers = await request(app).get("/api/music/providers").set("Cookie", cookie).expect(200);
+    expect(providers.body.enabled).not.toContain("local");
+    await post("video/mp4", Buffer.from("video")).set("Content-Encoding", "invalid").expect(403);
+    expect(uploadAudio).not.toHaveBeenCalled();
+  });
+
+  it("still requires player.queue for members", async () => {
+    const member = await createUserStore(botDb.db).createUser("user", "pw-member", "member");
+    cookie = `${SESSION_COOKIE_NAME}=${createSessionStore(botDb.db).createSession(member.id).token}`;
+    const permissions = createPermissionStore(botDb.db);
+    permissions.setPermissions(member.id, { capabilities: ["player.control"], bots: "all" });
+    await post("audio/mpeg", Buffer.from("audio")).expect(403);
+    permissions.setPermissions(member.id, { capabilities: ["player.queue"], bots: "all" });
+    await post("audio/mpeg", Buffer.from("audio")).expect(200);
+    expect(uploadAudio).toHaveBeenCalledOnce();
+  });
 
   it("accepts the video MIME types browsers actually send", async () => {
     // These are what Chrome/Firefox put on a File for .mp4/.mov/.avi/.mkv.
