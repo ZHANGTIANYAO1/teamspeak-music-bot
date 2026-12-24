@@ -121,7 +121,7 @@ interface BotStatus {
 |------|------|------|------|
 | GET | `/api/bot` | 已认证 | 机器人列表(成员只返回被授权的) |
 | GET | `/api/bot/settings` | 非游客 | 全局行为设置 |
-| POST | `/api/bot/settings` | `bot.manage` | 保存全局设置(部分合并) |
+| POST | `/api/bot/settings` | `bot.manage`，提交 `guestMode` 仅限管理员 | 保存全局设置(部分合并) |
 | POST | `/api/bot` | `bot.manage` | 创建机器人 |
 | GET | `/api/bot/:id` | 机器人访问 | 单个机器人状态 |
 | PUT | `/api/bot/:id` | `bot.manage` + 机器人访问 | 更新连接配置 |
@@ -184,6 +184,8 @@ interface BotStatus {
 请求体字段同上(全部可选),返回 `{ "success": true }`。连接相关修改需重启机器人(`stop` 后 `start`)生效。
 
 ### POST /api/bot/settings(部分合并,未传的字段不变)
+
+只有管理员可以提交 `guestMode`（开关、机器人范围和游客权限）。持有 `bot.manage` 的普通成员保存其他设置时必须省略该字段。即使字段值为 `null`，服务器也会拒绝整个请求（`403`），不会应用或保存任何设置。
 
 ```json
 {

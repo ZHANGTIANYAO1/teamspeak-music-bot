@@ -597,8 +597,10 @@ describe("bot router /settings guest-mode gating + persistence", () => {
   let configPath: string;
   let config: BotConfig;
   let botDb: BotDatabase;
+  const onGuestPolicyChanged = vi.fn();
 
   beforeEach(() => {
+    onGuestPolicyChanged.mockClear();
     botDb = createDatabase(":memory:");
     tmpDir = mkdtempSync(join(tmpdir(), "botsettings-gm-"));
     configPath = join(tmpDir, "config.json");
@@ -619,7 +621,7 @@ describe("bot router /settings guest-mode gating + persistence", () => {
     app.use((req, _res, next) => { (req as { user?: unknown }).user = injectUser(); next(); });
     app.use(
       "/api/bot",
-      createBotRouter(fakeManager, config, configPath, pino({ level: "silent" }), botDb, avatarStore),
+      createBotRouter(fakeManager, config, configPath, pino({ level: "silent" }), botDb, avatarStore, onGuestPolicyChanged),
     );
     return app;
   }
@@ -634,9 +636,35 @@ describe("bot router /settings guest-mode gating + persistence", () => {
     expect(res.body.guestMode.enabled).toBe(false);
   });
 
-  it("POST /settings persists a guestMode block", async () => {
+  it.each([
+    ["enabled", { guestMode: { enabled: true } }],
+    ["bots", { guestMode: { bots: ["bot1"] } }],
+    ["permissions", { guestMode: { permissions: { playNext: true } } }],
+    ["mixed settings", { idleTimeoutMinutes: 12, guestMode: { enabled: true } }],
+    ["null guestMode", { idleTimeoutMinutes: 12, guestMode: null }],
+  ] as const)("rejects guestMode writes (%s) from members with bot.manage before any changes", async (_, body) => {
+    const memberApp = mountBot(() => ({ role: "member", capabilities: new Set(["bot.manage"]) }));
+    const before = structuredClone(config);
+
+    await request(memberApp).post("/api/bot/settings").send(body).expect(403);
+
+    expect(config).toEqual(before);
+    expect(existsSync(configPath)).toBe(false);
+    expect(onGuestPolicyChanged).not.toHaveBeenCalled();
+  });
+
+  it("allows members with bot.manage to save ordinary settings without refreshing guest policy", async () => {
+    const memberApp = mountBot(() => ({ role: "member", capabilities: new Set(["bot.manage"]) }));
+    await request(memberApp).post("/api/bot/settings").send({ idleTimeoutMinutes: 12 }).expect(200);
+    expect(config.idleTimeoutMinutes).toBe(12);
+    expect(JSON.parse(readFileSync(configPath, "utf-8")).idleTimeoutMinutes).toBe(12);
+    expect(onGuestPolicyChanged).not.toHaveBeenCalled();
+  });
+
+  it("persists and applies an admin's guestMode changes alongside ordinary settings", async () => {
     const adminApp = mountBot(() => ({ role: "admin" }));
     const res = await request(adminApp).post("/api/bot/settings").send({
+      idleTimeoutMinutes: 12,
       guestMode: { enabled: true, bots: ["bot1"], permissions: { playNext: true } },
     });
     expect(res.status).toBe(200);
@@ -644,6 +672,11 @@ describe("bot router /settings guest-mode gating + persistence", () => {
     expect(res.body.guestMode.bots).toEqual(["bot1"]);
     expect(res.body.guestMode.permissions.playNext).toBe(true);
     expect(res.body.guestMode.permissions.addToQueue).toBe(true); // untouched default
+    expect(config.guestMode).toEqual(res.body.guestMode);
+    const persisted = JSON.parse(readFileSync(configPath, "utf-8"));
+    expect(persisted.idleTimeoutMinutes).toBe(12);
+    expect(persisted.guestMode).toEqual(res.body.guestMode);
+    expect(onGuestPolicyChanged).toHaveBeenCalledExactlyOnceWith(res.body.guestMode);
   });
 
   it("POST /settings spotify write is 403 for a member lacking bot.manage", async () => {
