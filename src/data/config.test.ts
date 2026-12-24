@@ -10,7 +10,7 @@ import {
   renameSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { getDefaultConfig, loadConfig, saveConfig, migrateLegacyConfig, defaultPlatform, mergeSubsonicConfig } from "./config.js";
+import { getDefaultConfig, loadConfig, saveConfig, migrateLegacyConfig, defaultPlatform, mergeSubsonicConfig, isProviderEnabled } from "./config.js";
 
 // Wrap the fs functions config.ts uses in call-through spies so the atomic-write
 // and transient-read-error paths can be observed/forced. Everything else (mkdtemp,
@@ -59,6 +59,29 @@ describe("config", () => {
     dirs.push(dir);
     return dir;
   }
+
+  it.each(["false", "true", 1, null])("rejects non-boolean guest and local switches (%j) even with upload permission", (value) => {
+    const path = join(makeTmpDir(), "config.json");
+    writeFileSync(path, JSON.stringify({
+      guestMode: { enabled: value, permissions: { uploadLocalAudio: true } },
+      localAudioEnabled: value,
+    }));
+    const config = loadConfig(path);
+    expect.soft(config.guestMode.enabled).toBe(false);
+    expect(isProviderEnabled(config, "local")).toBe(false);
+  });
+
+  it("keeps local playback and the existing queue policy on upgrade without granting uploads", () => {
+    const path = join(makeTmpDir(), "config.json");
+    writeFileSync(path, JSON.stringify({
+      guestMode: { enabled: true, bots: ["room"], permissions: { addToQueue: false, playNext: true } },
+    }));
+    const config = loadConfig(path);
+    expect(isProviderEnabled(config, "local")).toBe(true);
+    expect(config.guestMode).toMatchObject({
+      enabled: true, bots: ["room"], permissions: { addToQueue: false, playNext: true, uploadLocalAudio: false },
+    });
+  });
 
   afterEach(() => {
     for (const d of dirs) {

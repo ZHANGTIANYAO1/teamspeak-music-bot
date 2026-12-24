@@ -76,7 +76,8 @@
           <div class="upload-subtitle">管理员可在「设置 → 播放与音质 → 本地音频播放」中开启。</div>
         </div>
       </div>
-      <div v-if="canUpload && uploadMessage" class="upload-message" :class="uploadMessageType">{{ uploadMessage }}</div>
+      <div v-if="uploadStopped" class="upload-message error" role="alert">上传已停止，请检查登录状态和上传权限。</div>
+      <div v-else-if="canUpload && uploadMessage" class="upload-message" :class="uploadMessageType">{{ uploadMessage }}</div>
     </div>
 
     <div v-if="loading" class="loading" role="status">搜索中...</div>
@@ -284,6 +285,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { Icon } from '@iconify/vue';
 import axios from 'axios';
 import { usePlayerStore } from '../stores/player.js';
+import { useSession } from '../composables/useSession.js';
 import type { Song } from '../stores/player.js';
 import SongCard from '../components/SongCard.vue';
 import CoverArt from '../components/CoverArt.vue';
@@ -302,6 +304,7 @@ import {
 const PAGE_SIZE = 20;
 
 const store = usePlayerStore();
+const { refreshPermissions } = useSession();
 const route = useRoute();
 const router = useRouter();
 
@@ -352,6 +355,7 @@ const retrying = ref(false);
 const searchError = ref('');
 const searchRequests = createSearchRequests();
 const uploading = ref(false);
+const uploadStopped = ref(false);
 const uploadMessage = ref('');
 const uploadMessageType = ref<'info' | 'error'>('info');
 const fileInput = ref<HTMLInputElement | null>(null);
@@ -650,6 +654,8 @@ function isMediaFile(file: File): boolean {
 }
 
 async function uploadLocalFiles(fileList: File[]) {
+  if (uploading.value || !canUpload.value) return;
+  uploadStopped.value = false;
   const candidates = fileList.filter(isMediaFile);
   if (candidates.length === 0) {
     uploadMessageType.value = 'error';
@@ -677,7 +683,10 @@ async function uploadLocalFiles(fileList: File[]) {
   const failed: string[] = oversize.map((f) => `${f.name}: 超过 ${UPLOAD_MAX_MB} MB 上限`);
   for (const [i, file] of files.entries()) {
     // The session may have refreshed while the previous file was uploading.
-    if (!canUpload.value) break;
+    if (!canUpload.value) {
+      uploadStopped.value = true;
+      break;
+    }
     // Videos are orders of magnitude bigger than the audio files this used to
     // handle (#149), so a silent "正在上传..." can sit there for minutes and
     // look hung. Report per-file percentage while the bytes are in flight, and
@@ -704,6 +713,13 @@ async function uploadLocalFiles(fileList: File[]) {
       });
       if (res.data?.song) uploaded.push(res.data.song as Song);
     } catch (err: any) {
+      if (err?.response?.status === 401 || err?.response?.status === 403) {
+        // Stop sending the rest of the batch even if the session refresh fails.
+        uploadStopped.value = true;
+        void refreshPermissions().catch(() => {});
+        void store.fetchProviders();
+        break;
+      }
       failed.push(`${file.name}: ${err?.response?.data?.error || '上传失败'}`);
     }
   }

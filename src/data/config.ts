@@ -366,8 +366,7 @@ export function loadConfig(path: string): BotConfig {
     // directly — so coerce it here as well, mirroring that write-path logic.
     const partialGm = (partial.guestMode ?? {}) as Partial<GuestModeConfig>;
     const gm: GuestModeConfig = {
-      ...defaults.guestMode,
-      ...partialGm,
+      enabled: partialGm.enabled === true,
       // bots → "all" | string[]; anything else falls back to the default ("all").
       bots:
         partialGm.bots === "all"
@@ -526,6 +525,9 @@ export function loadConfig(path: string): BotConfig {
       ...partial,
       adminGroups,
       guestMode: gm,
+      // Older configs omit this switch. An explicit malformed value must not allow uploads.
+      localAudioEnabled: partial.localAudioEnabled === undefined
+        ? defaults.localAudioEnabled : partial.localAudioEnabled === true,
       spotify,
       jellyfin,
       subsonic: configuredSubsonic,

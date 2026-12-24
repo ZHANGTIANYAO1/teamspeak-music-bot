@@ -3,7 +3,7 @@ import express from "express";
 import cookieParser from "cookie-parser";
 import request from "supertest";
 import pino from "pino";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDatabase, type BotDatabase } from "../../data/database.js";
@@ -614,8 +614,8 @@ describe("bot router /settings guest-mode gating + persistence", () => {
   });
 
   /** Mounts createBotRouter with an injected req.user (no session/cookie). */
-  function mountBot(injectUser: () => unknown): express.Express {
-    const fakeManager = { getAllBots: () => [] } as unknown as BotManager;
+  function mountBot(injectUser: () => unknown, bot = makeFakeBot()): express.Express {
+    const fakeManager = { getAllBots: () => [bot] } as unknown as BotManager;
     const avatarStore = createAvatarStore(tmpDir);
     const app = express();
     app.use(express.json());
@@ -642,6 +642,7 @@ describe("bot router /settings guest-mode gating + persistence", () => {
     ["bots", { guestMode: { bots: ["bot1"] } }],
     ["permissions", { guestMode: { permissions: { playNext: true } } }],
     ["mixed settings", { idleTimeoutMinutes: 12, guestMode: { enabled: true } }],
+    ["mixed upload permission", { localAudioEnabled: false, guestMode: { permissions: { uploadLocalAudio: true } } }],
     ["null guestMode", { idleTimeoutMinutes: 12, guestMode: null }],
   ] as const)("rejects guestMode writes (%s) from members with bot.manage before any changes", async (_, body) => {
     const memberApp = mountBot(() => ({ role: "member", capabilities: new Set(["bot.manage"]) }));
@@ -662,17 +663,54 @@ describe("bot router /settings guest-mode gating + persistence", () => {
     expect(onGuestPolicyChanged).not.toHaveBeenCalled();
   });
 
+  it("keeps guest uploads and other live settings unchanged when the config write fails", async () => {
+    const bot = makeFakeBot();
+    const app = mountBot(() => ({ role: "admin" }), bot);
+    config.guestMode.enabled = true;
+    config.localAudioEnabled = false;
+    const before = structuredClone(config);
+    mkdirSync(configPath); // The atomic rename cannot replace a directory with a file.
+
+    const res = await request(app).post("/api/bot/settings").send({
+      localAudioEnabled: true,
+      guestMode: { bots: ["bot1"], permissions: { uploadLocalAudio: true, addToQueue: false } },
+      idleTimeoutMinutes: 12,
+      voiceDucking: { enabled: true },
+      spotify: { deviceName: "New device" },
+      jellyfin: { serverUrl: "https://library.example" },
+      enabledProviders: ["qq"],
+    }).expect(500);
+
+    expect(config).toEqual(before);
+    expect(onGuestPolicyChanged).not.toHaveBeenCalled();
+    expect(bot.idleTimeoutCalls).toEqual([]);
+    expect(bot.voiceDuckingCalls).toEqual([]);
+    expect(res.body.error).toBeTruthy();
+    expect(res.body.error).not.toContain(configPath);
+  });
+
   it("persists and applies an admin's guestMode changes alongside ordinary settings", async () => {
     const adminApp = mountBot(() => ({ role: "admin" }));
+    const { guestMode, spotify, voiceDucking, jellyfin } = config;
+    const permissions = guestMode.permissions;
     const res = await request(adminApp).post("/api/bot/settings").send({
       idleTimeoutMinutes: 12,
-      guestMode: { enabled: true, bots: ["bot1"], permissions: { playNext: true } },
+      guestMode: { enabled: true, bots: ["bot1"], permissions: { playNext: true, uploadLocalAudio: true } },
+      spotify: { deviceName: "New device" },
+      voiceDucking: { enabled: true },
+      jellyfin: { serverUrl: "https://library.example" },
     });
     expect(res.status).toBe(200);
     expect(res.body.guestMode.enabled).toBe(true);
     expect(res.body.guestMode.bots).toEqual(["bot1"]);
     expect(res.body.guestMode.permissions.playNext).toBe(true);
     expect(res.body.guestMode.permissions.addToQueue).toBe(true); // untouched default
+    // Existing consumers, including each bot's Spotify controller, retain these objects.
+    expect(guestMode.enabled).toBe(true);
+    expect(permissions.uploadLocalAudio).toBe(true);
+    expect(spotify.deviceName).toBe("New device");
+    expect(voiceDucking.enabled).toBe(true);
+    expect(jellyfin.serverUrl).toBe("https://library.example");
     expect(config.guestMode).toEqual(res.body.guestMode);
     const persisted = JSON.parse(readFileSync(configPath, "utf-8"));
     expect(persisted.idleTimeoutMinutes).toBe(12);

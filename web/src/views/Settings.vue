@@ -1016,9 +1016,11 @@
           v-model="localAudioEnabled"
           type="checkbox"
           class="profile-toggle-switch"
+          :disabled="savedLocalAudio === null || localAudioSaving"
           @change="saveLocalAudioEnabled"
         />
       </label>
+      <p v-if="localAudioError" class="spotify-message tone-warn" role="alert">{{ localAudioError }}</p>
 
       <label class="profile-toggle behavior-toggle">
         <div class="profile-toggle-text">
@@ -1078,9 +1080,9 @@
       <label class="profile-toggle behavior-toggle">
         <div class="profile-toggle-text">
           <div class="profile-toggle-label">允许游客访问</div>
-          <div class="profile-toggle-hint">登录页会出现「以游客身份进入」。关闭后所有游客会话立即失效。</div>
+          <div class="profile-toggle-hint">保存后生效。开启后登录页会出现「以游客身份进入」，关闭后所有游客会话立即失效。</div>
         </div>
-        <input v-model="guestMode.enabled" type="checkbox" class="profile-toggle-switch" />
+        <input v-model="guestMode.enabled" type="checkbox" class="profile-toggle-switch" :disabled="guestControlsDisabled" />
       </label>
 
       <div v-if="guestMode.enabled" class="perm-group">
@@ -1088,7 +1090,7 @@
         <p class="profile-section-hint">「上传本地音频」也允许上传视频提取音轨。加入队列和播放需分别授权。</p>
         <div class="perm-checks">
           <label v-for="f in GUEST_FLAGS" :key="f.token" class="perm-check">
-            <input type="checkbox" v-model="guestMode.permissions[f.token]" />
+            <input type="checkbox" v-model="guestMode.permissions[f.token]" :disabled="guestControlsDisabled" />
             {{ f.label }}
           </label>
         </div>
@@ -1097,7 +1099,7 @@
       <div v-if="guestMode.enabled" class="perm-group">
         <div class="perm-group-title">可控制的机器人</div>
         <label class="perm-check">
-          <input type="checkbox" v-model="guestMode.botsAll" />
+          <input type="checkbox" v-model="guestMode.botsAll" :disabled="guestControlsDisabled" />
           全部机器人
         </label>
         <div v-if="!guestMode.botsAll" class="perm-checks perm-bots">
@@ -1105,6 +1107,7 @@
             <input
               type="checkbox"
               :checked="guestMode.selectedBotIds.includes(bot.id)"
+              :disabled="guestControlsDisabled"
               @change="toggleGuestBot(bot.id, ($event.target as HTMLInputElement).checked)"
             />
             {{ bot.name }}
@@ -1114,10 +1117,17 @@
       </div>
 
       <div class="form-actions">
-        <button class="btn-primary" :disabled="guestSaving" @click="saveGuestMode">
+        <button class="btn-primary" :disabled="guestControlsDisabled" @click="saveGuestMode">
           {{ guestSaving ? '保存中…' : '保存' }}
         </button>
       </div>
+      <p
+        v-if="guestMessage"
+        class="spotify-message"
+        :class="`tone-${guestMessage.tone}`"
+        :role="guestMessage.tone === 'warn' ? 'alert' : 'status'"
+      >{{ guestMessage.text }}</p>
+      <p v-else-if="!guestLoaded" class="spotify-message" role="status">正在加载游客设置…</p>
     </section>
 
     <!-- Command Permissions (admin only) -->
@@ -2036,7 +2046,10 @@ const voiceDuckingMessage = ref('');
 const voiceDuckingMessageTone = ref<'ok' | 'warn'>('ok');
 let savedVoiceDucking = { enabled: false, volumePercent: 30 };
 let voiceDuckingRequestRevision = 0;
-const localAudioEnabled = ref(true);
+const localAudioEnabled = ref(false);
+const savedLocalAudio = ref<boolean | null>(null);
+const localAudioSaving = ref(false);
+const localAudioError = ref('');
 // Saved-queues + play-keeps-queue toggles (#119), both default OFF.
 const savedQueuesEnabled = ref(false);
 const playKeepsQueue = ref(false);
@@ -2079,12 +2092,15 @@ async function loadIdleTimeout() {
       voiceDuckingLoaded.value = true;
       voiceDuckingMessage.value = '';
     }
-    localAudioEnabled.value = res.data.localAudioEnabled ?? true;
+    if (savedLocalAudio.value === null && typeof res.data.localAudioEnabled === 'boolean') {
+      savedLocalAudio.value = localAudioEnabled.value = res.data.localAudioEnabled;
+      localAudioError.value = '';
+    }
     savedQueuesEnabled.value = res.data.savedQueuesEnabled ?? false;
     playKeepsQueue.value = res.data.playKeepsQueue ?? false;
     perUserMusicAccounts.value = res.data.perUserMusicAccounts ?? false;
     store.savedQueuesEnabled = savedQueuesEnabled.value;
-    applyGuestModeFromServer(res.data.guestMode);
+    if (!guestLoaded.value) guestLoaded.value = applyGuestModeFromServer(res.data.guestMode);
     applyAdminGroupsFromServer(res.data.adminGroups);
     applySpotifyConfig(res.data.spotify);
     applyJellyfinConfig(res.data.jellyfin);
@@ -2103,6 +2119,9 @@ async function loadIdleTimeout() {
       voiceDuckingMessageTone.value = 'warn';
       voiceDuckingMessage.value = '语音闪避设置加载失败，请刷新页面重试';
     }
+  } finally {
+    if (!guestLoaded.value) guestMessage.value = { tone: 'warn', text: '游客设置加载失败，请刷新页面重试' };
+    if (savedLocalAudio.value === null) localAudioError.value = '本地音频设置加载失败，请刷新页面重试';
   }
 }
 
@@ -2142,10 +2161,21 @@ async function saveVoiceDucking() {
 }
 
 async function saveLocalAudioEnabled() {
+  const previous = savedLocalAudio.value;
+  if (previous === null || localAudioSaving.value) return;
+  localAudioSaving.value = true;
+  localAudioError.value = '';
   try {
     const res = await axios.post('/api/bot/settings', { localAudioEnabled: localAudioEnabled.value });
-    localAudioEnabled.value = res.data.localAudioEnabled ?? localAudioEnabled.value;
-  } catch { /* ignore */ }
+    if (typeof res.data?.localAudioEnabled !== 'boolean') throw new Error('Invalid local audio response');
+    savedLocalAudio.value = localAudioEnabled.value = res.data.localAudioEnabled;
+    void store.fetchProviders();
+  } catch {
+    localAudioEnabled.value = previous;
+    localAudioError.value = '本地音频设置保存失败，已恢复上次确认的值，请刷新页面核对';
+  } finally {
+    localAudioSaving.value = false;
+  }
 }
 
 async function saveSavedQueuesEnabled() {
@@ -2282,16 +2312,29 @@ const guestMode = reactive<{ enabled: boolean; botsAll: boolean; selectedBotIds:
   selectedBotIds: [],
   permissions: { addToQueue: true, uploadLocalAudio: false, playNext: false, playNow: false, skip: false, transport: false, removeClear: false, playMode: false, playCollection: false },
 });
+const guestLoaded = ref(false);
 const guestSaving = ref(false);
+const guestControlsDisabled = computed(() => !guestLoaded.value || guestSaving.value);
+const guestMessage = ref<{ text: string; tone: 'ok' | 'warn' | 'info' } | null>(null);
+let guestRevision = 0;
 
-function applyGuestModeFromServer(gm: any) {
-  if (!gm) return;
-  guestMode.enabled = Boolean(gm.enabled);
+watch(guestMode, () => {
+  if (!guestLoaded.value) return;
+  guestRevision++;
+  guestMessage.value = { tone: 'info', text: '游客设置有未保存的更改' };
+}, { flush: 'sync' });
+
+function applyGuestModeFromServer(gm: any): boolean {
+  if (typeof gm?.enabled !== 'boolean' ||
+      !(gm.bots === 'all' || (Array.isArray(gm.bots) && gm.bots.every((id: unknown) => typeof id === 'string'))) ||
+      !gm.permissions || typeof gm.permissions !== 'object' || Array.isArray(gm.permissions)) return false;
+  guestMode.enabled = gm.enabled;
   guestMode.botsAll = gm.bots === 'all';
   guestMode.selectedBotIds = Array.isArray(gm.bots) ? [...gm.bots] : [];
   for (const f of GUEST_FLAGS) {
-    guestMode.permissions[f.token] = gm.permissions?.[f.token] === true;
+    guestMode.permissions[f.token] = gm.permissions[f.token] === true;
   }
+  return true;
 }
 
 function toggleGuestBot(id: string, checked: boolean) {
@@ -2301,7 +2344,10 @@ function toggleGuestBot(id: string, checked: boolean) {
 }
 
 async function saveGuestMode() {
+  if (!session.isAdmin.value || guestControlsDisabled.value) return;
+  const revision = guestRevision;
   guestSaving.value = true;
+  guestMessage.value = null;
   try {
     const res = await axios.post('/api/bot/settings', {
       guestMode: {
@@ -2310,8 +2356,12 @@ async function saveGuestMode() {
         permissions: { ...guestMode.permissions },
       },
     });
-    applyGuestModeFromServer(res.data?.guestMode);
-  } catch { /* ignore */ } finally {
+    if (revision !== guestRevision) return;
+    if (!applyGuestModeFromServer(res.data?.guestMode)) throw new Error('Invalid guest settings response');
+    guestMessage.value = { tone: 'ok', text: '游客设置已保存' };
+  } catch {
+    guestMessage.value = { tone: 'warn', text: '游客设置保存失败，已保留当前修改，请重试' };
+  } finally {
     guestSaving.value = false;
   }
 }
