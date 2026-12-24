@@ -4,6 +4,14 @@
 
 > 完整历史请查看 [git log](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/commits/main) 或 [Releases](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/releases)。这里只列出重要变更和面向用户的破坏性改动。
 
+## v1.18.1 游客访问与上传权限
+
+**升级后游客仍可按原有权限点歌，文件上传默认关闭。** 要继续允许游客上传音频或视频，请按[升级指南](docs/UPGRADE.md)单独授权。本次升级无需迁移数据库。
+
+- 只有管理员可以修改游客模式、机器人白名单和游客权限。普通成员即使拥有机器人管理权限，也不能通过设置接口更改这些选项。[#213](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/pull/213)
+- 游客上传与点歌分别授权。上传不会授予入队、插播或立即播放权限。[#215](https://github.com/ZHANGTIANYAO1/teamspeak-music-bot/pull/215)
+- 设置写入失败时，运行中的权限保持原值。网页会提示错误并保留修改。批量上传遇到登录失效或权限被撤销时，会停止发送剩余文件。
+
 ## v1.18.0 房间播放、诊断与智能歌单
 
 **公平点歌、共享清单自动续播和响度均衡均为可选功能，新安装与升级默认全部关闭。** 在「设置 → 机器人」展开对应实例，按需启用并保存。原有播放模式、音量和音源开关保持不变。
