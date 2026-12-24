@@ -101,6 +101,12 @@ export function createBotRouter(
   // POST /api/bot/settings — 保存全局 bot 行为设置 (gated: changing global bot
   // behavior is a bot.manage operation, consistent with PR #80's permission model)
   router.post("/settings", requirePermission("bot.manage"), (req, res) => {
+    // Only admins can change guest policy. Reject mixed requests before applying any settings.
+    if (req.body?.guestMode !== undefined && req.user?.role !== "admin") {
+      res.status(403).json({ error: "forbidden" });
+      return;
+    }
+
     const sub = req.body?.subsonic;
     const subsonic = sub && typeof sub === "object" && !Array.isArray(sub)
       ? mergeSubsonicConfig(config.subsonic, sub)
