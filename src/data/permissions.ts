@@ -28,6 +28,7 @@ export interface TemporaryDjGrant {
 
 export interface GuestPermissions {
   addToQueue: boolean;
+  uploadLocalAudio: boolean;
   playNext: boolean;
   playNow: boolean;
   skip: boolean;
@@ -40,6 +41,7 @@ export interface GuestPermissions {
 
 export const GUEST_PERMISSION_FLAGS = [
   "addToQueue",
+  "uploadLocalAudio",
   "playNext",
   "playNow",
   "skip",

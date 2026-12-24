@@ -198,7 +198,7 @@ interface BotStatus {
   "adminGroups": [6],
   "enabledProviders": ["netease","qq","bilibili","youtube","kugou"],
   "defaultPlatform": "netease",      // null/"" 清除
-  "guestMode": { "enabled": false, "bots": "all", "permissions": { "…": true } },
+  "guestMode": { "enabled": false, "bots": "all", "permissions": { "addToQueue": true, "uploadLocalAudio": false } },
   "spotify":     { "enabled": false, "clientId": "…", "clientSecret": "…", "backend": "auto", "bitrate": 160, "deviceName": "…" },
   "jellyfin":    { "serverUrl": "…", "authMode": "userpass", "username": "…", "password": "…" },
   "subsonic":    { "serverUrl": "https://music.example.com", "username": "…", "password": "…" }
@@ -206,7 +206,9 @@ interface BotStatus {
 // 返回与 GET /settings 相同结构。凭据的设置状态通过 hasClientSecret / hasPassword / hasApiKey 返回。
 ```
 
-启用状态与 Jellyfin 一样由 `enabledProviders` 控制（`subsonic` 对象本身没有 `enabled` 字段）。启用前会校验服务器地址、用户名和密码齐全。保存或测试时，服务器地址和用户名保持一致即可留空密码以沿用原密码。
+`guestMode.permissions.uploadLocalAudio` 对应「上传本地音频」。新安装和旧配置缺少该字段时默认为 `false`，只有布尔值 `true` 能开启。部分更新省略该字段会保留原值，显式传入无效值会关闭上传。游客通过 `GET /api/session/me` 的 `guest.uploadLocalAudio` 读取自己的权限，访问 `GET /api/bot/settings` 仍返回 403。
+
+Subsonic 的启用状态与 Jellyfin 一样由 `enabledProviders` 控制（`subsonic` 对象本身没有 `enabled` 字段）。启用前会校验服务器地址、用户名和密码齐全。保存或测试时，服务器地址和用户名保持一致即可留空密码以沿用原密码。
 
 Subsonic 默认关闭。只有具备 `bot.manage` 权限的用户能读取连接配置，响应中只包含 `serverUrl`、`username` 和 `hasPassword`。关闭音源或更换连接时，当前的 Subsonic 播放会停止，队列保留。
 
@@ -311,7 +313,11 @@ Subsonic 支持 `standard`、`higher`、`exhigh`（分别请求 MP3，码率上�
 
 ### 本地音频上传
 
-`POST /api/music/local/upload` — 能力 `player.queue`。请求体为**原始音频文件**(audio/* 或 video/*,≤500MB,非 multipart;文件名放 `x-filename` 请求头)。返回 `{ song }`;本地音频关闭时 403。
+`POST /api/music/local/upload` 接收原始文件（`audio/*`、`video/*` 或 `application/octet-stream`，最大 500 MB），文件名放在 `x-filename` 请求头中。请勿使用 multipart。视频仅用于提取音轨。成功返回 `{ song }`，不会自动入队或播放。
+
+- 全局 `localAudioEnabled` 关闭时，所有用户均返回 403。可通过 `GET /api/music/providers` 的 `enabled` 列表是否包含 `local` 判断全局开关。
+- 管理员可上传，成员需持有 `player.queue`。临时 DJ 授权不适用于上传。
+- 游客需单独获得 `uploadLocalAudio`。仅有 `addToQueue` 不能上传，仅有上传权限也不授予 `addToQueue`、`playNext` 或 `playNow`。权限不足时在解析文件前返回 403。
 
 ```bash
 curl -X POST -H "X-API-Key: $KEY" -H "x-filename: theme.mp3" \

@@ -161,7 +161,7 @@ export function createMusicRouter(
 
   router.post(
     "/local/upload",
-    authorize({ capability: "player.queue", guestFlag: "addToQueue" }),
+    authorize({ capability: "player.queue", guestFlag: "uploadLocalAudio" }),
     (_req, res, next) => {
       if (!isLocalAudioEnabled()) {
         res.status(403).json({ error: "本地音频播放已关闭" });

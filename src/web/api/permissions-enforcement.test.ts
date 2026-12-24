@@ -295,6 +295,7 @@ const guest = (perms: Partial<Record<string, boolean>> = {}) => ({
   bots: "all" as const,
   guest: {
     addToQueue: false,
+    uploadLocalAudio: false,
     playNext: false,
     playNow: false,
     skip: false,
@@ -309,6 +310,21 @@ const guest = (perms: Partial<Record<string, boolean>> = {}) => ({
 const mountGuest = (perms: Partial<Record<string, boolean>> = {}) => makeApp(guest(perms));
 
 describe("guest enforcement on player routes", () => {
+  it("queue-only guests can still search and append a song without upload access", async () => {
+    const app = mountGuest({ addToQueue: true });
+    await request(app).get("/api/music/search/all").query({ q: "demo", sources: "netease" }).expect(200);
+    await request(app).post(`/api/player/${ALLOWED_BOT}/add`).send({ query: "demo" }).expect(200);
+    await request(app).post("/api/music/local/upload").type("audio/mpeg").send(Buffer.from("audio")).expect(403);
+  });
+
+  it("upload-only guests cannot queue or play the uploaded song", async () => {
+    const app = mountGuest({ uploadLocalAudio: true });
+    const song = { ...SONG, platform: "local" };
+    for (const path of ["add-song", "play-next-song", "play-now-song"]) {
+      await request(app).post(`/api/player/${ALLOWED_BOT}/${path}`).send({ song }).expect(403);
+    }
+  });
+
   it("addToQueue flag gates POST /add, /add-song, /add-by-id", async () => {
     const allow = mountGuest({ addToQueue: true });
     const deny = mountGuest({ addToQueue: false });
@@ -391,6 +407,7 @@ describe("guest enforcement on player routes", () => {
   it("guests are always denied /play, /prev, /stop, /play-song, /play-at, /playlist, /profile even with ALL flags on", async () => {
     const all = mountGuest({
       addToQueue: true,
+      uploadLocalAudio: true,
       playNext: true,
       playNow: true,
       skip: true,

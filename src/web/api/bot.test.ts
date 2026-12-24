@@ -15,6 +15,7 @@ import { createPermissionStore } from "../../data/permissions.js";
 import { createBotRouter } from "./bot.js";
 import {
   getDefaultConfig,
+  loadConfig,
   type BotConfig,
   type JellyfinConfig,
   type SubsonicConfig,
@@ -627,7 +628,7 @@ describe("bot router /settings guest-mode gating + persistence", () => {
   }
 
   it("GET /settings is 403 for guests and includes guestMode for admins", async () => {
-    const guestApp = mountBot(() => ({ role: "guest", guest: {} }));
+    const guestApp = mountBot(() => ({ role: "guest", guest: { uploadLocalAudio: true } }));
     expect((await request(guestApp).get("/api/bot/settings")).status).toBe(403);
     const adminApp = mountBot(() => ({ role: "admin" }));
     const res = await request(adminApp).get("/api/bot/settings");
@@ -677,6 +678,23 @@ describe("bot router /settings guest-mode gating + persistence", () => {
     expect(persisted.idleTimeoutMinutes).toBe(12);
     expect(persisted.guestMode).toEqual(res.body.guestMode);
     expect(onGuestPolicyChanged).toHaveBeenCalledExactlyOnceWith(res.body.guestMode);
+  });
+
+  it("persists upload-only access independently of queue access across reloads", async () => {
+    const app = mountBot(() => ({ role: "admin" }));
+    const permissions = { uploadLocalAudio: true, addToQueue: false };
+    const saved = await request(app).post("/api/bot/settings").send({ guestMode: { permissions } }).expect(200);
+    expect(saved.body.guestMode.permissions).toMatchObject(permissions);
+    expect(loadConfig(configPath).guestMode.permissions).toMatchObject(permissions);
+  });
+
+  it("keeps uploads on for unrelated edits but disables them for an explicit invalid value", async () => {
+    const app = mountBot(() => ({ role: "admin" }));
+    config.guestMode.permissions.uploadLocalAudio = true;
+    await request(app).post("/api/bot/settings").send({ guestMode: { permissions: { skip: true } } }).expect(200);
+    expect(loadConfig(configPath).guestMode.permissions.uploadLocalAudio).toBe(true);
+    await request(app).post("/api/bot/settings").send({ guestMode: { permissions: { uploadLocalAudio: "true" } } }).expect(200);
+    expect(loadConfig(configPath).guestMode.permissions.uploadLocalAudio).toBe(false);
   });
 
   it("POST /settings spotify write is 403 for a member lacking bot.manage", async () => {

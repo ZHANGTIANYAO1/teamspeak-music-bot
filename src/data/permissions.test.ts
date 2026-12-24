@@ -107,7 +107,7 @@ describe("resolvePermissionContext guest branch", () => {
       bots: ["bot1"],
       permissions: {
         addToQueue: true, playNext: false, playNow: false,
-        skip: true, transport: false, removeClear: false, playMode: false,
+        uploadLocalAudio: true, skip: true, transport: false, removeClear: false, playMode: false,
         playCollection: false,
       },
     });
@@ -115,6 +115,7 @@ describe("resolvePermissionContext guest branch", () => {
     expect(ctx.bots).toBeInstanceOf(Set);
     expect((ctx.bots as Set<string>).has("bot1")).toBe(true);
     expect(ctx.guest?.addToQueue).toBe(true);
+    expect(ctx.guest?.uploadLocalAudio).toBe(true);
     expect(ctx.guest?.skip).toBe(true);
   });
 
@@ -123,16 +124,16 @@ describe("resolvePermissionContext guest branch", () => {
       bots: "all",
       permissions: {
         addToQueue: true, playNext: false, playNow: false,
-        skip: false, transport: false, removeClear: false, playMode: false,
+        uploadLocalAudio: false, skip: false, transport: false, removeClear: false, playMode: false,
         playCollection: false,
       },
     });
     expect(ctx.bots).toBe("all");
   });
 
-  it("exposes the 8 canonical flags", () => {
+  it("exposes the canonical guest flags", () => {
     expect([...GUEST_PERMISSION_FLAGS].sort()).toEqual(
-      ["addToQueue", "playCollection", "playMode", "playNext", "playNow", "removeClear", "skip", "transport"].sort()
+      ["addToQueue", "playCollection", "playMode", "playNext", "playNow", "removeClear", "skip", "transport", "uploadLocalAudio"].sort()
     );
   });
 });
