@@ -1147,6 +1147,69 @@
       </div>
     </section>
 
+    <!-- Public WebUI / OpenProtocol Panel URL (admin only) -->
+    <section v-if="session.isAdmin.value" class="settings-section" v-show="activeCategory === 'bots'">
+      <h2 class="section-title section-title-help">
+        公开访问地址
+        <span
+          class="help-tip"
+          :class="{ open: publicUrlHelpOpen }"
+          @keydown.escape="publicUrlHelpOpen = false"
+          @focusout="onPublicUrlHelpFocusOut"
+        >
+          <button
+            type="button"
+            class="help-tip-btn"
+            aria-label="公开访问地址说明"
+            aria-controls="public-url-help"
+            :aria-expanded="publicUrlHelpOpen"
+            @click="publicUrlHelpOpen = !publicUrlHelpOpen"
+          >
+            <Icon icon="mdi:help-circle-outline" />
+          </button>
+          <span id="public-url-help" class="help-popover" role="region" aria-label="公开访问地址说明">
+            生成机器人专属链接，并通过
+            <a
+              href="https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md"
+              target="_blank"
+              rel="noopener noreferrer"
+            >OpenProtocol</a>
+            向支持的 TeamSpeak 客户端提供面板入口。留空时，专属链接使用当前浏览器地址，客户端不显示面板入口。
+          </span>
+        </span>
+      </h2>
+      <div class="prefix-input-wrap public-url-row">
+        <input
+          id="public-url-input"
+          v-model="publicUrlForm"
+          type="url"
+          autocomplete="off"
+          aria-label="公开访问地址"
+          class="input"
+          :disabled="!publicUrlLoaded || publicUrlSaving"
+          placeholder="https://music.example.com"
+        />
+        <button
+          type="button"
+          class="btn-secondary"
+          :disabled="!publicUrlLoaded || publicUrlSaving"
+          @click="fillCurrentOrigin"
+        >使用当前地址</button>
+        <button
+          type="button"
+          class="btn-primary"
+          :disabled="!publicUrlLoaded || publicUrlSaving"
+          @click="savePublicUrl"
+        >{{ publicUrlSaving ? '保存中…' : '保存' }}</button>
+      </div>
+      <p
+        v-if="publicUrlMessage"
+        class="spotify-message"
+        :class="`tone-${publicUrlMessage.tone}`"
+        role="status"
+      >{{ publicUrlMessage.text }}</p>
+    </section>
+
     <!-- Bot Profile (TeamSpeak Behavior) -->
     <section v-if="can('bot.manage')" class="settings-section" v-show="activeCategory === 'bots'">
       <h2 class="section-title">机器人 Profile（TeamSpeak 行为）</h2>
@@ -2113,11 +2176,19 @@ async function loadIdleTimeout() {
     subsonicLoadFailed.value = !subsonicLoaded.value;
     // null (unset) → "" so the select shows "自动（按优先级）".
     defaultPlatformForm.value = res.data.defaultPlatform ?? '';
+    if (typeof res.data.publicUrl === 'string') {
+      publicUrlForm.value = res.data.publicUrl;
+      store.publicUrl = res.data.publicUrl;
+      publicUrlLoaded.value = true;
+    }
   } catch {
     if (!subsonicLoaded.value) subsonicLoadFailed.value = true;
     if (!voiceDuckingLoaded.value) {
       voiceDuckingMessageTone.value = 'warn';
       voiceDuckingMessage.value = '语音闪避设置加载失败，请刷新页面重试';
+    }
+    if (!publicUrlLoaded.value) {
+      publicUrlMessage.value = { tone: 'warn', text: '公开访问地址加载失败，请刷新页面重试' };
     }
   } finally {
     if (!guestLoaded.value) guestMessage.value = { tone: 'warn', text: '游客设置加载失败，请刷新页面重试' };
@@ -2392,6 +2463,49 @@ async function saveAdminGroups() {
     applyAdminGroupsFromServer(res.data?.adminGroups);
   } catch { /* ignore */ } finally {
     adminGroupsSaving.value = false;
+  }
+}
+
+// --- Public WebUI / OpenProtocol Panel URL ---
+const publicUrlForm = ref('');
+const publicUrlLoaded = ref(false);
+const publicUrlSaving = ref(false);
+const publicUrlHelpOpen = ref(false);
+const publicUrlMessage = ref<{ tone: 'ok' | 'warn'; text: string } | null>(null);
+
+function onPublicUrlHelpFocusOut(event: FocusEvent) {
+  const container = event.currentTarget as HTMLElement | null;
+  if (!container?.contains(event.relatedTarget as Node | null)) {
+    publicUrlHelpOpen.value = false;
+  }
+}
+
+function fillCurrentOrigin() {
+  if (!publicUrlLoaded.value) return;
+  publicUrlForm.value = window.location.origin;
+  publicUrlMessage.value = null;
+}
+
+async function savePublicUrl() {
+  if (!publicUrlLoaded.value || publicUrlSaving.value) return;
+  publicUrlSaving.value = true;
+  publicUrlMessage.value = null;
+  try {
+    const res = await axios.post('/api/bot/settings', { publicUrl: publicUrlForm.value });
+    const saved = typeof res.data?.publicUrl === 'string' ? res.data.publicUrl : '';
+    publicUrlForm.value = saved;
+    store.publicUrl = saved;
+    publicUrlMessage.value = {
+      tone: 'ok',
+      text: saved ? '已保存，在线机器人已同步' : '已清空，客户端不再显示面板入口',
+    };
+  } catch (err: any) {
+    publicUrlMessage.value = {
+      tone: 'warn',
+      text: err?.response?.data?.error || '保存失败，请检查地址格式后重试',
+    };
+  } finally {
+    publicUrlSaving.value = false;
   }
 }
 
@@ -3124,6 +3238,97 @@ onUnmounted(() => {
   font-size: 18px;
   font-weight: 700;
   margin-bottom: 16px;
+}
+
+.section-title-help {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.help-tip {
+  display: inline-flex;
+  align-items: center;
+}
+
+.help-tip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-full);
+  color: var(--text-tertiary);
+  font-size: 16px;
+  transition: color var(--transition-fast);
+
+  &:hover,
+  &:focus-visible {
+    color: var(--text-primary);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+  }
+}
+
+.help-popover {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  width: min(340px, calc(100vw - 64px));
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-dropdown);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.55;
+  color: var(--text-secondary);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 0.15s ease, visibility 0.15s ease;
+
+  &::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -10px;
+    height: 10px;
+  }
+
+  a {
+    color: var(--text-primary);
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+
+    &:hover {
+      color: var(--color-primary);
+    }
+  }
+}
+
+.help-tip:hover .help-popover,
+.help-tip.open .help-popover,
+.help-tip:focus-within .help-popover {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.public-url-row {
+  max-width: 640px;
+
+  .btn-secondary {
+    white-space: nowrap;
+  }
 }
 
 .subsection-title {

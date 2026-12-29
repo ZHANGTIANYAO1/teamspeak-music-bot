@@ -3,7 +3,7 @@ import { createRoomRouter } from "./room.js";
 import { readRoomSettings } from "../../data/room-settings.js";
 import type { BotManager } from "../../bot/manager.js";
 import type { BotConfig, GuestModeConfig, SpotifyConfig, JellyfinConfig, SubsonicConfig, GateableProvider } from "../../data/config.js";
-import { saveConfig, GATEABLE_PROVIDERS, isProviderEnabled, mergeSubsonicConfig, subsonicRestUrl } from "../../data/config.js";
+import { saveConfig, GATEABLE_PROVIDERS, isProviderEnabled, mergeSubsonicConfig, sanitizePublicUrl, subsonicRestUrl } from "../../data/config.js";
 import type { Logger } from "../../logger.js";
 import type { BotDatabase } from "../../data/database.js";
 import type { AvatarStore } from "../../data/avatars.js";
@@ -95,16 +95,42 @@ export function createBotRouter(
         ? maskedSubsonic() : undefined,
       enabledProviders: config.enabledProviders,
       defaultPlatform: config.defaultPlatform,
+      publicUrl: config.publicUrl ?? "",
     });
   });
 
   // POST /api/bot/settings — 保存全局 bot 行为设置 (gated: changing global bot
   // behavior is a bot.manage operation, consistent with PR #80's permission model)
   router.post("/settings", requirePermission("bot.manage"), (req, res) => {
-    // Only admins can change guest policy. Reject mixed requests before applying any settings.
-    if (req.body?.guestMode !== undefined && req.user?.role !== "admin") {
+    // Only admins can change guest policy or publicUrl. Reject mixed requests before applying any settings.
+    if (
+      (req.body?.guestMode !== undefined || req.body?.publicUrl !== undefined) &&
+      req.user?.role !== "admin"
+    ) {
       res.status(403).json({ error: "forbidden" });
       return;
+    }
+
+    const hasPublicUrl = req.body?.publicUrl !== undefined;
+    let nextPublicUrl = config.publicUrl ?? "";
+    if (hasPublicUrl) {
+      if (typeof req.body.publicUrl !== "string") {
+        res.status(400).json({ error: "publicUrl must be a string" });
+        return;
+      }
+      const trimmedPublicUrl = req.body.publicUrl.trim();
+      if (trimmedPublicUrl.length === 0) {
+        nextPublicUrl = "";
+      } else {
+        const sanitizedPublicUrl = sanitizePublicUrl(trimmedPublicUrl);
+        if (!sanitizedPublicUrl) {
+          res.status(400).json({
+            error: "请填写有效的 HTTP(S) 站点根地址（不含路径、参数或锚点），如 https://music.example.com",
+          });
+          return;
+        }
+        nextPublicUrl = sanitizedPublicUrl;
+      }
     }
 
     const sub = req.body?.subsonic;
@@ -303,8 +329,10 @@ export function createBotRouter(
       defaultPlatform = dp as GateableProvider;
     }
 
+    const prevPublicUrl = config.publicUrl ?? "";
     changes.enabledProviders = enabledProviders;
     changes.defaultPlatform = defaultPlatform;
+    if (hasPublicUrl) changes.publicUrl = nextPublicUrl;
     if (subsonic) changes.subsonic = subsonic;
     try {
       saveConfig(configPath, {
@@ -363,6 +391,9 @@ export function createBotRouter(
       if (hasIdle) bot.updateIdleTimeout(config.idleTimeoutMinutes);
       if (hasAutoPause) bot.updateAutoPause(config.autoPauseOnEmpty);
       if (hasVoiceDucking) bot.updateVoiceDucking(config.voiceDucking);
+      if (hasPublicUrl && nextPublicUrl !== prevPublicUrl) {
+        bot.refreshOpenProtocol?.();
+      }
       if (typeof req.body.savedQueuesEnabled === "boolean" || Array.isArray(req.body.enabledProviders) || hasLocalAudioEnabled || req.body.spotify) {
         bot.updateRoomSettings?.(readRoomSettings(botDb, bot.id));
       }
@@ -385,6 +416,7 @@ export function createBotRouter(
       subsonic: maskedSubsonic(),
       enabledProviders: config.enabledProviders,
       defaultPlatform: config.defaultPlatform,
+      publicUrl: config.publicUrl ?? "",
     });
   });
 

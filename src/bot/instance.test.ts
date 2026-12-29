@@ -2355,4 +2355,65 @@ describe("BotInstance — OpenProtocol & command routing", () => {
     tsClient.emit("disconnected");
     expect(openProtocol.reset).toHaveBeenCalledTimes(1);
   });
+
+  it("refreshOpenProtocol schedules announce only when connected", () => {
+    const openProtocol = { scheduleAnnounce: vi.fn() };
+    const ctx = { connected: false, openProtocol } as Record<string, any>;
+
+    BotInstance.prototype.refreshOpenProtocol.call(ctx as any);
+    expect(openProtocol.scheduleAnnounce).not.toHaveBeenCalled();
+
+    ctx.connected = true;
+    BotInstance.prototype.refreshOpenProtocol.call(ctx as any);
+    expect(openProtocol.scheduleAnnounce).toHaveBeenCalledTimes(1);
+  });
+
+  it("advertises per-bot OpenProtocol web panel when publicUrl is configured", async () => {
+    const {
+      CAP_UI_WEB_PANEL,
+      IDENTITY_PLUGIN,
+      OpenProtocolManager,
+      PANEL_PLUGIN,
+      buildBotWebPanelSpec,
+    } = await import("../ts-protocol/open-protocol.js");
+
+    const sent: Array<{ name: string; data: string; target?: unknown }> = [];
+    const manager = new OpenProtocolManager({
+      transport: {
+        getClientId: () => 50,
+        sendPluginCommand: async (name, data, target) => {
+          sent.push({ name, data, target });
+        },
+      },
+      getConfig: () => ({
+        locale: "zh",
+        commandPrefix: "!",
+        webPanel: buildBotWebPanelSpec("https://music.example.com/", "bot-a", "Lounge Bot"),
+      }),
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as any,
+    });
+
+    manager.scheduleAnnounce();
+    await manager.handlePluginCommand({
+      name: PANEL_PLUGIN,
+      data: JSON.stringify({ v: 1, action: "get_req" }),
+      invokerId: 12,
+      invokerName: "FlSpeak",
+      invokerUid: "uid-flspeak",
+    });
+
+    expect(sent[0]?.name).toBe(IDENTITY_PLUGIN);
+    expect(JSON.parse(sent[0]!.data).capabilities).toContain(CAP_UI_WEB_PANEL);
+    expect(sent[1]).toEqual({
+      name: PANEL_PLUGIN,
+      data: JSON.stringify({
+        v: 1,
+        action: "get_ack",
+        url: "https://music.example.com/bot/bot-a",
+        title: "Lounge Bot",
+      }),
+      target: 12,
+    });
+    manager.reset();
+  });
 });

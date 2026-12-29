@@ -8,7 +8,10 @@ import {
   type TS3VoiceActivity,
   type TS3VoiceSendFailure,
 } from "../ts-protocol/client.js";
-import { OpenProtocolManager } from "../ts-protocol/open-protocol.js";
+import {
+  OpenProtocolManager,
+  buildBotWebPanelSpec,
+} from "../ts-protocol/open-protocol.js";
 import { AudioPlayer } from "../audio/player.js";
 import { DEFAULT_ROOM_SETTINGS, readRoomSettings, type RoomSettings } from "../data/room-settings.js";
 import { ListeningSession } from "./listening.js";
@@ -323,6 +326,7 @@ export class BotInstance extends EventEmitter {
       getConfig: () => ({
         locale: this.config.locale,
         commandPrefix: this.config.commandPrefix,
+        webPanel: buildBotWebPanelSpec(this.config.publicUrl, this.id, this.name),
       }),
       logger: this.logger,
     });
@@ -854,6 +858,13 @@ export class BotInstance extends EventEmitter {
   updateVoiceDucking(settings: VoiceDuckingConfig): void {
     this.config.voiceDucking = { ...settings };
     this.voiceDucking.updateSettings(settings);
+  }
+
+  /** Re-announce OpenProtocol identity when capabilities (e.g. ui:web_panel) change at runtime. */
+  refreshOpenProtocol(): void {
+    if (this.connected) {
+      this.openProtocol?.scheduleAnnounce();
+    }
   }
 
   private _startIdlePoller(): void {
