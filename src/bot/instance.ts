@@ -8,7 +8,10 @@ import {
   type TS3VoiceActivity,
   type TS3VoiceSendFailure,
 } from "../ts-protocol/client.js";
-import { OpenProtocolManager } from "../ts-protocol/open-protocol.js";
+import {
+  OpenProtocolManager,
+  buildBotWebPanelSpec,
+} from "../ts-protocol/open-protocol.js";
 import { AudioPlayer } from "../audio/player.js";
 import { DEFAULT_ROOM_SETTINGS, readRoomSettings, type RoomSettings } from "../data/room-settings.js";
 import { ListeningSession } from "./listening.js";
@@ -323,6 +326,7 @@ export class BotInstance extends EventEmitter {
       getConfig: () => ({
         locale: this.config.locale,
         commandPrefix: this.config.commandPrefix,
+        webPanel: buildBotWebPanelSpec(this.config.publicUrl, this.id, this.name),
       }),
       logger: this.logger,
     });

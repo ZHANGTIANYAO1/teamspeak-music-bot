@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pino from "pino";
+import { ErrorCode, ServerError } from "@honeybbq/teamspeak";
 import { APP_VERSION } from "../version.js";
 import {
   ACK_GLOBAL_BURST,
@@ -7,6 +8,8 @@ import {
   ANNOUNCE_RETRY_DELAY_MS,
   APP_NAME,
   BOT_CAPABILITIES,
+  CAP_CHAT_SLASH_COMMANDS,
+  CAP_UI_WEB_PANEL,
   COMMANDS_LIST_REQ_COOLDOWN_MS,
   COMMANDS_PLUGIN,
   IDENTITY_ANNOUNCE_COOLDOWN_MS,
@@ -16,12 +19,22 @@ import {
   MAX_CMD_DESC_CHARS,
   MAX_CMD_NAME_CHARS,
   MAX_COMMANDS,
+  MAX_PANEL_TITLE_CHARS,
+  MAX_PANEL_URL_CHARS,
   MAX_PAYLOAD_BYTES,
   OPEN_PROTOCOL_VERSION,
   OpenProtocolManager,
+  PANEL_GET_REQ_COOLDOWN_MS,
+  PANEL_PLUGIN,
+  buildBotWebPanelSpec,
   buildCommandsListAckJson,
   buildIdentityPayloadJson,
   buildOpenProtocolCommands,
+  buildWebPanelAckJson,
+  fitsWireBudget,
+  sanitizePanelTitle,
+  sanitizePanelUrl,
+  sanitizeSendableWebPanel,
   type OpenProtocolRuntimeConfig,
   type OpenProtocolTransport,
 } from "./open-protocol.js";
@@ -39,9 +52,10 @@ function makeCmd(overrides: Partial<TS3PluginCommand> = {}): TS3PluginCommand {
 }
 
 describe("OpenProtocol payload builders", () => {
-  it("builds valid v1 identity payloads with package version under 1024 bytes", () => {
+  it("builds valid v1 identity payloads fitting TS3 wire budget and advertises ui:web_panel when valid", () => {
     const raw = buildIdentityPayloadJson("announce");
-    expect(Buffer.byteLength(raw, "utf8")).toBeLessThan(MAX_PAYLOAD_BYTES);
+    if (raw === null) throw new Error("Expected identity payload");
+    expect(fitsWireBudget(IDENTITY_PLUGIN, raw, "channel")).toBe(true);
     expect(JSON.parse(raw)).toEqual({
       v: OPEN_PROTOCOL_VERSION,
       action: "announce",
@@ -51,9 +65,33 @@ describe("OpenProtocol payload builders", () => {
       capabilities: [...BOT_CAPABILITIES],
     });
 
-    const ack = JSON.parse(buildIdentityPayloadJson("announce_ack"));
-    expect(ack.action).toBe("announce_ack");
-    expect(ack.command_prefix).toBeUndefined();
+    const withPanel = buildIdentityPayloadJson("announce_ack", APP_VERSION, "!", {
+      url: "https://music.example.com/bot/default",
+      title: "Main Bot",
+    }, 7);
+    if (withPanel === null) throw new Error("Expected identity ack with panel");
+    expect(fitsWireBudget(IDENTITY_PLUGIN, withPanel, "client", 7)).toBe(true);
+    expect(JSON.parse(withPanel)).toEqual({
+      v: OPEN_PROTOCOL_VERSION,
+      action: "announce_ack",
+      client_type: "bot",
+      app_name: APP_NAME,
+      app_version: APP_VERSION,
+      capabilities: [CAP_CHAT_SLASH_COMMANDS, CAP_UI_WEB_PANEL],
+    });
+
+    // Invalid or unsendable panel URL must NOT inject ui:web_panel capability.
+    const withBadPanel = buildIdentityPayloadJson("announce", APP_VERSION, "!", {
+      url: "javascript:alert(1)",
+      title: "Bad",
+    });
+    if (withBadPanel === null) throw new Error("Expected identity payload");
+    expect(JSON.parse(withBadPanel).capabilities).toEqual([CAP_CHAT_SLASH_COMMANDS]);
+
+    // Empty capabilities field is omitted per OpenProtocol v1 wire contract.
+    const noCaps = buildIdentityPayloadJson("announce", APP_VERSION, "musicbot!!", null);
+    if (noCaps === null) throw new Error("Expected identity payload");
+    expect(JSON.parse(noCaps).capabilities).toBeUndefined();
   });
 
   it("advertises only playback mode values supported by the bot", () => {
@@ -63,7 +101,7 @@ describe("OpenProtocol payload builders", () => {
     }
   });
 
-  it("builds localized command lists adhering to field caps and <1024 byte UTF-8 limit", () => {
+  it("builds localized command lists adhering to field caps and full TS3 escaped wire budget", () => {
     for (const locale of ["zh", "en"] as const) {
       const cmds = buildOpenProtocolCommands(locale);
       expect(cmds.length).toBeGreaterThan(0);
@@ -77,9 +115,9 @@ describe("OpenProtocol payload builders", () => {
         }
       }
 
-      const raw = buildCommandsListAckJson(locale, "!");
+      const raw = buildCommandsListAckJson(locale, "!", 11);
       if (raw === null) throw new Error("Expected a command list for a valid prefix");
-      expect(Buffer.byteLength(raw, "utf8")).toBeLessThan(MAX_PAYLOAD_BYTES);
+      expect(fitsWireBudget(COMMANDS_PLUGIN, raw, "client", 11)).toBe(true);
       const parsed = JSON.parse(raw) as {
         v: number;
         action: string;
@@ -89,8 +127,65 @@ describe("OpenProtocol payload builders", () => {
       expect(parsed.v).toBe(OPEN_PROTOCOL_VERSION);
       expect(parsed.action).toBe("list_ack");
       expect(parsed.command_prefix).toBe("!");
-      expect(parsed.commands.length).toBe(cmds.length);
+      expect(parsed.commands.length).toBeGreaterThan(0);
+      expect(parsed.commands.length).toBeLessThanOrEqual(cmds.length);
     }
+  });
+
+  it("validates panel URLs strictly without truncation and respects wire budget", () => {
+    expect(sanitizePanelUrl("HTTPS://Music.Example.com/bot/1?tab=queue"))
+      .toBe("https://Music.Example.com/bot/1?tab=queue");
+    expect(sanitizePanelUrl("http://192.168.1.5:3000/bot/main"))
+      .toBe("http://192.168.1.5:3000/bot/main");
+    expect(sanitizePanelUrl("http://[::1]:3000/bot/main"))
+      .toBe("http://[::1]:3000/bot/main");
+
+    for (const invalid of [
+      "",
+      "   ",
+      "javascript:alert(1)",
+      "file:///etc/passwd",
+      "https://user:pass@panel.example.com/bot/1",
+      "https://panel.example.com/a b",
+      "https://panel.example.com/a\nb",
+      "https://panel.example.com\\evil",
+      "https://",
+      "https://:3000",
+      "https://panel.example.com:99999",
+      "https://[not-ipv6]:3000",
+      `https://example.com/${"a".repeat(MAX_PANEL_URL_CHARS)}`,
+    ]) {
+      expect(sanitizePanelUrl(invalid), invalid).toBeNull();
+    }
+
+    expect(sanitizePanelTitle("  \u0007My Music Bot  ")).toBe("My Music Bot");
+    expect(sanitizePanelTitle("   ")).toBeUndefined();
+    expect(Array.from(sanitizePanelTitle("A".repeat(50)) ?? "").length)
+      .toBe(MAX_PANEL_TITLE_CHARS);
+
+    // Near wire-budget limit: drops title first, keeps URL intact.
+    const tightUrl = `https://example.com/${"/".repeat(435)}`;
+    const ackWithoutTitle = buildWebPanelAckJson({ url: tightUrl, title: "Long Panel Title Here" }, 99);
+    expect(ackWithoutTitle).not.toBeNull();
+    expect(fitsWireBudget(PANEL_PLUGIN, ackWithoutTitle!, "client", 99)).toBe(true);
+    const parsed = JSON.parse(ackWithoutTitle!) as { url: string; title?: string };
+    expect(parsed.url).toBe(tightUrl);
+    expect(parsed.title).toBeUndefined();
+
+    // Over wire budget even without title: rejected cleanly, never truncated.
+    const overWireUrl = `https://example.com/${"/".repeat(450)}`;
+    expect(sanitizePanelUrl(overWireUrl)).toBe(overWireUrl);
+    expect(buildWebPanelAckJson({ url: overWireUrl, title: "Bot" }, 99)).toBeNull();
+    expect(sanitizeSendableWebPanel({ url: overWireUrl, title: "Bot" })).toBeNull();
+  });
+
+  it("derives per-bot dedicated panel spec from publicUrl and returns null when unset", () => {
+    expect(buildBotWebPanelSpec("", "bot-1", "Main Bot")).toBeNull();
+    expect(buildBotWebPanelSpec("   ", "bot-1", "Main Bot")).toBeNull();
+    expect(buildBotWebPanelSpec("https://music.example.com///", "bot 1", "My Bot")).toEqual({
+      url: "https://music.example.com/bot/bot%201",
+      title: "My Bot",
+    });
   });
 });
 
@@ -105,7 +200,11 @@ describe("OpenProtocolManager", () => {
     vi.useFakeTimers();
     nowMs = 100_000;
     clientId = 42;
-    config = { locale: "zh", commandPrefix: "!" };
+    config = {
+      locale: "zh",
+      commandPrefix: "!",
+      webPanel: { url: "https://music.example.com/bot/main", title: "Main Bot" },
+    };
     sendPluginCommand = vi.fn(async () => {});
     const transport: OpenProtocolTransport = {
       getClientId: () => clientId,
@@ -125,23 +224,44 @@ describe("OpenProtocolManager", () => {
     vi.restoreAllMocks();
   });
 
-  it("ignores unrelated plugins, self-sent commands, malformed JSON, and non-v1 versions", async () => {
+  it("ignores unrelated plugins, self-sent commands, invalid invokerIds, malformed JSON, and non-v1 versions", async () => {
     await manager.handlePluginCommand(makeCmd({ name: "other:plugin" }));
     await manager.handlePluginCommand(makeCmd({ invokerId: 42 }));
+    await manager.handlePluginCommand(makeCmd({ invokerId: 0 }));
+    await manager.handlePluginCommand(makeCmd({ invokerId: 1.5 }));
     await manager.handlePluginCommand(makeCmd({ data: "{not-json" }));
     await manager.handlePluginCommand(makeCmd({ data: JSON.stringify({ v: 2, action: "query" }) }));
     await manager.handlePluginCommand(makeCmd({ data: JSON.stringify({ v: 1, action: "announce_ack" }) }));
     await manager.handlePluginCommand(
       makeCmd({ name: COMMANDS_PLUGIN, data: JSON.stringify({ v: 1, action: "list_ack" }) }),
     );
+    await manager.handlePluginCommand(
+      makeCmd({ name: PANEL_PLUGIN, data: JSON.stringify({ v: 1, action: "get_ack" }) }),
+    );
     expect(sendPluginCommand).not.toHaveBeenCalled();
+  });
+
+  it("respects noreply on announce while still replying to query", async () => {
+    await manager.handlePluginCommand(
+      makeCmd({ data: JSON.stringify({ v: 1, action: "announce", noreply: true }) }),
+    );
+    expect(sendPluginCommand).not.toHaveBeenCalled();
+
+    // query ignores noreply and always replies subject to cooldown
+    await manager.handlePluginCommand(
+      makeCmd({ data: JSON.stringify({ v: 1, action: "query", noreply: true }) }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(sendPluginCommand.mock.calls[0][1] as string).action).toBe("announce_ack");
   });
 
   it("replies with unicast announce_ack to announce and query, with separate cooldowns", async () => {
     await manager.handlePluginCommand(makeCmd({ data: JSON.stringify({ v: 1, action: "announce" }) }));
     expect(sendPluginCommand).toHaveBeenCalledTimes(1);
     expect(sendPluginCommand).toHaveBeenLastCalledWith(IDENTITY_PLUGIN, expect.any(String), 7);
-    expect(JSON.parse(sendPluginCommand.mock.calls[0][1] as string).action).toBe("announce_ack");
+    const ackPayload = JSON.parse(sendPluginCommand.mock.calls[0][1] as string);
+    expect(ackPayload.action).toBe("announce_ack");
+    expect(ackPayload.capabilities).toEqual([CAP_CHAT_SLASH_COMMANDS, CAP_UI_WEB_PANEL]);
 
     // Repeated announce within 10s cooldown is suppressed
     nowMs += 3_000;
@@ -188,7 +308,7 @@ describe("OpenProtocolManager", () => {
     expect(payload.command_prefix).toBe("?");
     expect(payload.commands[0]).toEqual({ name: "play", args: "<query>", desc: "Play song" });
 
-    // Cooldown falls back to invokerId when invokerUid is empty
+    // Cooldown falls back to clid:<invokerId> when invokerUid is empty
     nowMs += COMMANDS_LIST_REQ_COOLDOWN_MS - 10;
     await manager.handlePluginCommand(
       makeCmd({
@@ -201,8 +321,65 @@ describe("OpenProtocolManager", () => {
     expect(sendPluginCommand).toHaveBeenCalledTimes(1);
   });
 
+  it("replies with unicast get_ack on tsclient:panel get_req with independent 5s cooldown and skips when unset", async () => {
+    await manager.handlePluginCommand(
+      makeCmd({
+        name: PANEL_PLUGIN,
+        data: JSON.stringify({ v: 1, action: "get_req" }),
+        invokerId: 15,
+        invokerUid: "uid-flspeak",
+      }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(1);
+    expect(sendPluginCommand).toHaveBeenLastCalledWith(PANEL_PLUGIN, expect.any(String), 15);
+    expect(JSON.parse(sendPluginCommand.mock.calls[0][1] as string)).toEqual({
+      v: 1,
+      action: "get_ack",
+      url: "https://music.example.com/bot/main",
+      title: "Main Bot",
+    });
+
+    // Repeated panel request within 5s cooldown is suppressed
+    nowMs += PANEL_GET_REQ_COOLDOWN_MS - 1;
+    await manager.handlePluginCommand(
+      makeCmd({
+        name: PANEL_PLUGIN,
+        data: JSON.stringify({ v: 1, action: "get_req" }),
+        invokerId: 15,
+        invokerUid: "uid-flspeak",
+      }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(1);
+
+    // Allowed again after 5s
+    nowMs += 1;
+    await manager.handlePluginCommand(
+      makeCmd({
+        name: PANEL_PLUGIN,
+        data: JSON.stringify({ v: 1, action: "get_req" }),
+        invokerId: 15,
+        invokerUid: "uid-flspeak",
+      }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(2);
+
+    // Unconfigured panel silently ignores get_req without consuming global burst
+    config = { locale: "zh", commandPrefix: "!", webPanel: null };
+    for (let i = 1; i <= 6; i++) {
+      await manager.handlePluginCommand(
+        makeCmd({
+          name: PANEL_PLUGIN,
+          data: JSON.stringify({ v: 1, action: "get_req" }),
+          invokerId: 50 + i,
+          invokerUid: `uid-noop-${i}`,
+        }),
+      );
+    }
+    expect(sendPluginCommand).toHaveBeenCalledTimes(2);
+  });
+
   it("does not advertise command discovery with a prefix too long to send unchanged", async () => {
-    config.commandPrefix = "musicbot!!";
+    config = { locale: "zh", commandPrefix: "musicbot!!", webPanel: null };
     manager.scheduleAnnounce();
     await manager.handlePluginCommand(makeCmd({
       name: COMMANDS_PLUGIN,
@@ -211,7 +388,7 @@ describe("OpenProtocolManager", () => {
 
     expect(sendPluginCommand).toHaveBeenCalledTimes(1);
     const identity = JSON.parse(sendPluginCommand.mock.calls[0][1] as string);
-    expect(identity.capabilities).not.toContain("chat:slash_commands");
+    expect(identity.capabilities ?? []).not.toContain(CAP_CHAT_SLASH_COMMANDS);
   });
 
   it("ignores inbound payloads beyond the protocol byte limit", async () => {
@@ -276,6 +453,71 @@ describe("OpenProtocolManager", () => {
     expect(sendPluginCommand).toHaveBeenCalledTimes(ACK_GLOBAL_BURST + 2);
   });
 
+  it("backs off ACK replies and skips 500ms announce retry on TeamSpeak 524 flood error", async () => {
+    const floodErr = new ServerError(
+      ErrorCode.ClientIsFlooding,
+      "spam threshold reached",
+      { extraMessage: "retry in 3000ms" },
+    );
+
+    // Flood on announce suppresses the 500ms fast retry and pauses ACKs for 3000ms.
+    sendPluginCommand.mockRejectedValueOnce(floodErr);
+    manager.scheduleAnnounce();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sendPluginCommand).toHaveBeenCalledTimes(1);
+
+    nowMs += ANNOUNCE_RETRY_DELAY_MS;
+    await vi.advanceTimersByTimeAsync(ANNOUNCE_RETRY_DELAY_MS);
+    expect(sendPluginCommand).toHaveBeenCalledTimes(1);
+
+    // Inbound query during flood backoff window is suppressed.
+    await manager.handlePluginCommand(
+      makeCmd({ data: JSON.stringify({ v: 1, action: "query" }), invokerId: 20, invokerUid: "u-20" }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(1);
+
+    // After the 3000ms flood backoff elapses, ACKs resume normally.
+    nowMs += 3_000;
+    await manager.handlePluginCommand(
+      makeCmd({ data: JSON.stringify({ v: 1, action: "query" }), invokerId: 20, invokerUid: "u-20" }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(2);
+
+    // Flood on ACK also triggers backoff and clears on reset().
+    sendPluginCommand.mockRejectedValueOnce(floodErr);
+    await manager.handlePluginCommand(
+      makeCmd({
+        name: PANEL_PLUGIN,
+        data: JSON.stringify({ v: 1, action: "get_req" }),
+        invokerId: 21,
+        invokerUid: "u-21",
+      }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(3);
+
+    await manager.handlePluginCommand(
+      makeCmd({
+        name: PANEL_PLUGIN,
+        data: JSON.stringify({ v: 1, action: "get_req" }),
+        invokerId: 22,
+        invokerUid: "u-22",
+      }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(3);
+
+    manager.reset();
+    await manager.handlePluginCommand(
+      makeCmd({
+        name: PANEL_PLUGIN,
+        data: JSON.stringify({ v: 1, action: "get_req" }),
+        invokerId: 22,
+        invokerUid: "u-22",
+      }),
+    );
+    expect(sendPluginCommand).toHaveBeenCalledTimes(4);
+  });
+
   it("debounces self-announce over 2s window and emits at most one trailing announce", async () => {
     manager.scheduleAnnounce();
     await Promise.resolve();
@@ -294,7 +536,7 @@ describe("OpenProtocolManager", () => {
     expect(sendPluginCommand).toHaveBeenCalledTimes(2);
   });
 
-  it("retries failed announce once after 500ms and cancels pending timers on reset", async () => {
+  it("retries failed non-flood announce once after 500ms and cancels pending timers on reset", async () => {
     sendPluginCommand.mockRejectedValueOnce(new Error("channel broadcast error"));
     manager.scheduleAnnounce();
     await Promise.resolve();
