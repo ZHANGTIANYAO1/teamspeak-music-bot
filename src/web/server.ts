@@ -7,6 +7,7 @@ import type { BotManager } from "../bot/manager.js";
 import type { MusicProvider } from "../music/provider.js";
 import type { BotDatabase } from "../data/database.js";
 import type { BotConfig, GuestModeConfig } from "../data/config.js";
+import { sanitizePublicUrl } from "../data/config.js";
 import type { Logger } from "../logger.js";
 import { APP_VERSION } from "../version.js";
 import type { CookieStore } from "../music/auth.js";
@@ -123,8 +124,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
   });
 
   app.get("/api/config/public-url", (_req, res) => {
-    const raw = (options.config.publicUrl ?? "").trim();
-    res.json({ publicUrl: raw ? raw.replace(/\/+$/, "") : null });
+    res.json({ publicUrl: sanitizePublicUrl(options.config.publicUrl ?? "") });
   });
 
   // Anti-DoS: throttle expensive (bcrypt) auth endpoints.

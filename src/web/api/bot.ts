@@ -3,14 +3,13 @@ import { createRoomRouter } from "./room.js";
 import { readRoomSettings } from "../../data/room-settings.js";
 import type { BotManager } from "../../bot/manager.js";
 import type { BotConfig, GuestModeConfig, SpotifyConfig, JellyfinConfig, SubsonicConfig, GateableProvider } from "../../data/config.js";
-import { saveConfig, GATEABLE_PROVIDERS, isProviderEnabled, mergeSubsonicConfig, subsonicRestUrl } from "../../data/config.js";
+import { saveConfig, GATEABLE_PROVIDERS, isProviderEnabled, mergeSubsonicConfig, sanitizePublicUrl, subsonicRestUrl } from "../../data/config.js";
 import type { Logger } from "../../logger.js";
 import type { BotDatabase } from "../../data/database.js";
 import type { AvatarStore } from "../../data/avatars.js";
 import { requirePermission, requireBotAccess } from "../middleware/requirePermission.js";
 import { requireNotGuest } from "../middleware/requireNotGuest.js";
 import { GUEST_PERMISSION_FLAGS } from "../../data/permissions.js";
-import { sanitizePublicBaseUrl } from "../../ts-protocol/open-protocol.js";
 
 export function createBotRouter(
   botManager: BotManager,
@@ -123,7 +122,7 @@ export function createBotRouter(
       if (trimmedPublicUrl.length === 0) {
         nextPublicUrl = "";
       } else {
-        const sanitizedPublicUrl = sanitizePublicBaseUrl(trimmedPublicUrl);
+        const sanitizedPublicUrl = sanitizePublicUrl(trimmedPublicUrl);
         if (!sanitizedPublicUrl) {
           res.status(400).json({
             error: "请填写有效的 HTTP(S) 站点根地址（不含路径、参数或锚点），如 https://music.example.com",

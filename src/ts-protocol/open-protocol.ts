@@ -6,6 +6,7 @@ import {
   floodWaitMs,
 } from "@honeybbq/teamspeak";
 import { PlayMode } from "../audio/queue.js";
+import { sanitizePublicUrl } from "../data/config.js";
 import type { Logger } from "../logger.js";
 import { APP_VERSION } from "../version.js";
 import type { PluginCommandTarget, TS3PluginCommand } from "./client.js";
@@ -177,6 +178,9 @@ export function fitsWireBudget(
   target: "channel" | "server" | "client",
   targetId?: number,
 ): boolean {
+  if (target === "client" && targetId === undefined) {
+    return false;
+  }
   return (
     Buffer.byteLength(data, "utf8") < MAX_PAYLOAD_BYTES &&
     wireCommandByteLen(plugin, data, target, targetId) + MAX_RETURN_CODE_SUFFIX_BYTES <
@@ -196,22 +200,21 @@ function isValidPort(rawPort: string): boolean {
  */
 export function sanitizePanelUrl(raw: string): string | null {
   if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || Array.from(trimmed).length > MAX_PANEL_URL_CHARS) {
+  if (raw.length === 0 || Array.from(raw).length > MAX_PANEL_URL_CHARS) {
     return null;
   }
-  if (/[\u0000-\u001F\u007F-\u009F\s]/.test(trimmed)) {
+  if (/[\u0000-\u001F\u007F-\u009F\s]/.test(raw)) {
     return null;
   }
 
   let normalizedScheme: "http://" | "https://";
   let rest: string;
-  if (/^https:\/\//i.test(trimmed)) {
+  if (/^https:\/\//i.test(raw)) {
     normalizedScheme = "https://";
-    rest = trimmed.slice(8);
-  } else if (/^http:\/\//i.test(trimmed)) {
+    rest = raw.slice(8);
+  } else if (/^http:\/\//i.test(raw)) {
     normalizedScheme = "http://";
-    rest = trimmed.slice(7);
+    rest = raw.slice(7);
   } else {
     return null;
   }
@@ -226,7 +229,7 @@ export function sanitizePanelUrl(raw: string): string | null {
     const closeIdx = authority.indexOf("]");
     if (closeIdx <= 1) return null;
     const ipv6Literal = authority.slice(1, closeIdx);
-    if (!isIPv6(ipv6Literal)) return null;
+    if (ipv6Literal.includes("%") || !isIPv6(ipv6Literal)) return null;
     const portSuffix = authority.slice(closeIdx + 1);
     if (portSuffix.length > 0) {
       if (!portSuffix.startsWith(":") || !isValidPort(portSuffix.slice(1))) {
@@ -235,20 +238,28 @@ export function sanitizePanelUrl(raw: string): string | null {
     }
   } else {
     if (authority.includes("[") || authority.includes("]")) return null;
-    const colonIdx = authority.lastIndexOf(":");
-    if (colonIdx !== -1) {
-      const host = authority.slice(0, colonIdx);
-      const port = authority.slice(colonIdx + 1);
-      if (host.length === 0 || !isValidPort(port)) return null;
-    }
+    const colonIdx = authority.indexOf(":");
+    const host = colonIdx === -1 ? authority : authority.slice(0, colonIdx);
+    if (host.length === 0 || /["'<>`^{}|]/.test(host)) return null;
+    if (colonIdx !== -1 && !isValidPort(authority.slice(colonIdx + 1))) return null;
   }
 
-  return `${normalizedScheme}${rest}`;
+  const normalized = `${normalizedScheme}${rest}`;
+  const parsed = URL.parse(normalized);
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    return null;
+  }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
+  return normalized;
 }
 
 export function sanitizePanelTitle(raw?: string | null): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const cleaned = truncateChars(raw, MAX_PANEL_TITLE_CHARS).trim();
+  const trimmed = stripControlChars(raw).trim();
+  if (trimmed.length === 0) return undefined;
+  const cleaned = truncateChars(trimmed, MAX_PANEL_TITLE_CHARS).trim();
   return cleaned.length > 0 ? cleaned : undefined;
 }
 
@@ -309,17 +320,12 @@ export function sanitizeSendableWebPanel(
 
 /**
  * Validates and normalizes a WebUI origin URL (`http(s)://host[:port]`) for `config.publicUrl`.
- * Accepts optional trailing slashes and LAN/IPv6 origins, but rejects paths, queries, and hashes
- * so appending `/bot/<id>` never produces broken URLs.
+ * Delegates to `sanitizePublicUrl` and additionally checks OpenProtocol panel URL length limits.
  */
 export function sanitizePublicBaseUrl(raw: string): string | null {
-  if (typeof raw !== "string") return null;
-  const withoutTrailingSlash = raw.trim().replace(/\/+$/, "");
-  const sanitized = sanitizePanelUrl(withoutTrailingSlash);
-  if (!sanitized) return null;
-  const rest = sanitized.startsWith("https://") ? sanitized.slice(8) : sanitized.slice(7);
-  if (/[/?#]/.test(rest)) return null;
-  return sanitized;
+  const origin = sanitizePublicUrl(raw);
+  if (!origin) return null;
+  return sanitizePanelUrl(origin);
 }
 
 /**
@@ -417,9 +423,6 @@ export function isFloodError(err: unknown): boolean {
   if (err instanceof ServerError && err.code === ErrorCode.ClientIsFlooding) {
     return true;
   }
-  if (floodWaitMs(err) !== undefined) {
-    return true;
-  }
   if (typeof err === "object" && err !== null && "code" in err) {
     return Number((err as { code?: unknown }).code) === ErrorCode.ClientIsFlooding;
   }
@@ -450,24 +453,24 @@ class AckRateLimiter {
     this.lastRefillMs = nowMs;
   }
 
-  private prune(nowMs: number): void {
+  private pruneExpired(nowMs: number): void {
     for (const [key, entry] of this.lastSent) {
       if (nowMs - entry.atMs >= entry.cooldownMs) {
         this.lastSent.delete(key);
       }
     }
-    while (this.lastSent.size >= MAX_COOLDOWN_ENTRIES) {
-      const oldestKey = this.lastSent.keys().next().value;
-      if (oldestKey === undefined) break;
-      this.lastSent.delete(oldestKey);
-    }
   }
 
-  tryAcquire(peerKey: string, actionKey: string, cooldownMs: number, nowMs: number): boolean {
+  tryAcquire(
+    peerKey: string,
+    actionKey: string,
+    cooldownMs: number,
+    nowMs: number,
+  ): boolean {
     if (nowMs < this.floodBlockedUntilMs) {
       return false;
     }
-    this.prune(nowMs);
+    this.pruneExpired(nowMs);
     const key = `${peerKey}:${actionKey}`;
     const prev = this.lastSent.get(key);
     if (prev !== undefined && nowMs - prev.atMs < cooldownMs) {
@@ -481,6 +484,11 @@ class AckRateLimiter {
 
     this.tokens -= 1;
     this.lastSent.delete(key);
+    while (this.lastSent.size >= MAX_COOLDOWN_ENTRIES) {
+      const oldestKey = this.lastSent.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.lastSent.delete(oldestKey);
+    }
     this.lastSent.set(key, { atMs: nowMs, cooldownMs });
     return true;
   }
@@ -556,7 +564,7 @@ export class OpenProtocolManager {
         this.trailingAnnounceTimer = setTimeout(() => {
           this.trailingAnnounceTimer = null;
           if (gen !== this.generation) return;
-          this.dispatchAnnounce(gen);
+          this.scheduleAnnounce();
         }, delayMs);
         this.trailingAnnounceTimer.unref?.();
       }
@@ -564,7 +572,7 @@ export class OpenProtocolManager {
     }
 
     this.clearTimers();
-    this.dispatchAnnounce(this.generation);
+    this.sendAnnounce(this.generation, true);
   }
 
   /** Handle an incoming TeamSpeak plugin command. */
@@ -698,7 +706,9 @@ export class OpenProtocolManager {
     if (action !== "get_req") return;
 
     const { webPanel } = this.getConfig();
-    const payload = buildWebPanelAckJson(webPanel, invokerId);
+    const sendable = sanitizeSendableWebPanel(webPanel);
+    if (sendable === null) return;
+    const payload = buildWebPanelAckJson(sendable, invokerId);
     if (payload === null) return;
 
     if (
@@ -739,7 +749,7 @@ export class OpenProtocolManager {
     }
   }
 
-  private dispatchAnnounce(expectedGen: number): void {
+  private sendAnnounce(expectedGen: number, allowRetry: boolean): void {
     if (expectedGen !== this.generation || this.transport.getClientId() <= 0) {
       return;
     }
@@ -775,8 +785,11 @@ export class OpenProtocolManager {
         if (flood) {
           this.rateLimiter.noteFlood(this.now(), floodWaitMs(err));
         }
-        this.logger.debug({ err, flood }, "OpenProtocol announce broadcast failed");
-        if (!flood) {
+        this.logger.debug(
+          { err, flood, retry: !allowRetry },
+          "OpenProtocol announce broadcast failed",
+        );
+        if (allowRetry && !flood) {
           this.scheduleAnnounceRetry(expectedGen, seq);
         }
       });
@@ -790,43 +803,10 @@ export class OpenProtocolManager {
 
     this.retryAnnounceTimer = setTimeout(() => {
       this.retryAnnounceTimer = null;
-      if (
-        expectedGen !== this.generation ||
-        this.lastSuccessSeq >= failedSeq ||
-        this.transport.getClientId() <= 0
-      ) {
+      if (expectedGen !== this.generation || this.lastSuccessSeq >= failedSeq) {
         return;
       }
-      const { commandPrefix, webPanel } = this.getConfig();
-      const payload = buildIdentityPayloadJson(
-        "announce",
-        APP_VERSION,
-        commandPrefix,
-        webPanel,
-      );
-      if (payload === null) {
-        this.logger.debug("OpenProtocol announce retry payload exceeded wire budget");
-        return;
-      }
-      const attemptAt = this.now();
-      this.lastAnnounceAttemptMs = attemptAt;
-      const retrySeq = ++this.announceSeq;
-      this.transport
-        .sendPluginCommand(IDENTITY_PLUGIN, payload, "channel")
-        .then(() => {
-          if (expectedGen !== this.generation) return;
-          this.lastSuccessSeq = Math.max(this.lastSuccessSeq, retrySeq);
-        })
-        .catch((err: unknown) => {
-          if (expectedGen !== this.generation) return;
-          if (this.lastAnnounceAttemptMs === attemptAt) {
-            this.lastAnnounceAttemptMs = null;
-          }
-          if (isFloodError(err)) {
-            this.rateLimiter.noteFlood(this.now(), floodWaitMs(err));
-          }
-          this.logger.debug({ err }, "OpenProtocol announce retry failed");
-        });
+      this.sendAnnounce(expectedGen, false);
     }, ANNOUNCE_RETRY_DELAY_MS);
     this.retryAnnounceTimer.unref?.();
   }

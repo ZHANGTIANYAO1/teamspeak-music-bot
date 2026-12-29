@@ -2356,6 +2356,18 @@ describe("BotInstance — OpenProtocol & command routing", () => {
     expect(openProtocol.reset).toHaveBeenCalledTimes(1);
   });
 
+  it("refreshOpenProtocol schedules announce only when connected", () => {
+    const openProtocol = { scheduleAnnounce: vi.fn() };
+    const ctx = { connected: false, openProtocol } as Record<string, any>;
+
+    BotInstance.prototype.refreshOpenProtocol.call(ctx as any);
+    expect(openProtocol.scheduleAnnounce).not.toHaveBeenCalled();
+
+    ctx.connected = true;
+    BotInstance.prototype.refreshOpenProtocol.call(ctx as any);
+    expect(openProtocol.scheduleAnnounce).toHaveBeenCalledTimes(1);
+  });
+
   it("advertises per-bot OpenProtocol web panel when publicUrl is configured", async () => {
     const {
       CAP_UI_WEB_PANEL,

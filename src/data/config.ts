@@ -8,6 +8,7 @@ import {
   renameSync,
 } from "node:fs";
 import { dirname } from "node:path";
+import { isIPv6 } from "node:net";
 import type { BotAccess, GuestPermissions } from "./permissions.js";
 import { GUEST_PERMISSION_FLAGS } from "./permissions.js";
 
@@ -51,6 +52,73 @@ export function subsonicRestUrl(serverUrl: string): URL | null {
   }
   url.pathname = url.pathname.replace(/\/+$/, "").replace(/\/rest$/, "") + "/rest/";
   return url;
+}
+
+function isValidPort(rawPort: string): boolean {
+  if (!/^[0-9]+$/.test(rawPort)) return false;
+  const port = Number(rawPort);
+  return Number.isInteger(port) && port >= 0 && port <= 65535;
+}
+
+/**
+ * Validates and normalizes `config.publicUrl` as an origin-only HTTP(S) URL
+ * (`http(s)://host[:port]`, optional trailing slashes). Supports public domains,
+ * LAN IPs, and bracketed IPv6 without zone IDs; rejects paths, queries, hashes,
+ * credentials, control characters, and embedded whitespace.
+ */
+export function sanitizePublicUrl(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || /[\u0000-\u001F\u007F-\u009F\s]/.test(trimmed)) {
+    return null;
+  }
+
+  const withoutTrailingSlash = trimmed.replace(/\/+$/, "");
+  let normalizedScheme: "http://" | "https://";
+  let authority: string;
+  if (/^https:\/\//i.test(withoutTrailingSlash)) {
+    normalizedScheme = "https://";
+    authority = withoutTrailingSlash.slice(8);
+  } else if (/^http:\/\//i.test(withoutTrailingSlash)) {
+    normalizedScheme = "http://";
+    authority = withoutTrailingSlash.slice(7);
+  } else {
+    return null;
+  }
+
+  if (
+    authority.length === 0 ||
+    /[/?#@\\]/.test(authority)
+  ) {
+    return null;
+  }
+
+  if (authority.startsWith("[")) {
+    const closeIdx = authority.indexOf("]");
+    if (closeIdx <= 1) return null;
+    const ipv6Literal = authority.slice(1, closeIdx);
+    if (ipv6Literal.includes("%") || !isIPv6(ipv6Literal)) return null;
+    const portSuffix = authority.slice(closeIdx + 1);
+    if (portSuffix.length > 0 && (!portSuffix.startsWith(":") || !isValidPort(portSuffix.slice(1)))) {
+      return null;
+    }
+  } else {
+    if (authority.includes("[") || authority.includes("]")) return null;
+    const colonIdx = authority.indexOf(":");
+    const host = colonIdx === -1 ? authority : authority.slice(0, colonIdx);
+    if (host.length === 0 || /["'<>`^{}|]/.test(host)) return null;
+    if (colonIdx !== -1 && !isValidPort(authority.slice(colonIdx + 1))) return null;
+  }
+
+  const normalized = `${normalizedScheme}${authority}`;
+  const parsed = URL.parse(normalized);
+  if (!parsed || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
+    return null;
+  }
+  if (parsed.username || parsed.password || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    return null;
+  }
+  return normalized;
 }
 
 export function mergeSubsonicConfig(stored: SubsonicConfig, input: Partial<SubsonicConfig>): SubsonicConfig {

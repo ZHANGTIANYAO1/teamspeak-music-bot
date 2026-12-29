@@ -110,7 +110,7 @@ interface BotStatus {
 ### GET /api/config/public-url
 
 ```json
-{ "publicUrl": "https://bot.example.com" }   // 未配置时为 null
+{ "publicUrl": "https://bot.example.com" }   // 未配置或非有效 HTTP(S) 根地址时为 null
 ```
 
 ---
@@ -121,7 +121,7 @@ interface BotStatus {
 |------|------|------|------|
 | GET | `/api/bot` | 已认证 | 机器人列表(成员只返回被授权的) |
 | GET | `/api/bot/settings` | 非游客 | 全局行为设置 |
-| POST | `/api/bot/settings` | `bot.manage`，提交 `guestMode` 仅限管理员 | 保存全局设置(部分合并) |
+| POST | `/api/bot/settings` | `bot.manage`，提交 `guestMode` / `publicUrl` 仅限管理员 | 保存全局设置(部分合并) |
 | POST | `/api/bot` | `bot.manage` | 创建机器人 |
 | GET | `/api/bot/:id` | 机器人访问 | 单个机器人状态 |
 | PUT | `/api/bot/:id` | `bot.manage` + 机器人访问 | 更新连接配置 |
@@ -185,7 +185,7 @@ interface BotStatus {
 
 ### POST /api/bot/settings(部分合并,未传的字段不变)
 
-只有管理员可以提交 `guestMode`（开关、机器人范围和游客权限）。持有 `bot.manage` 的普通成员保存其他设置时必须省略该字段。即使字段值为 `null`，服务器也会拒绝整个请求（`403`），不会应用或保存任何设置。
+只有管理员可以提交 `guestMode`（开关、机器人范围和游客权限）和 `publicUrl`（公开访问根地址）。持有 `bot.manage` 的普通成员保存其他设置时必须省略这些字段。即使字段值为 `null`，服务器也会拒绝整个请求（`403`），不会应用或保存任何设置。
 
 ```json
 {
@@ -198,6 +198,7 @@ interface BotStatus {
   "adminGroups": [6],
   "enabledProviders": ["netease","qq","bilibili","youtube","kugou"],
   "defaultPlatform": "netease",      // null/"" 清除
+  "publicUrl": "https://music.example.com", // 仅管理员；纯 HTTP(S) 根地址，"" 清空
   "guestMode": { "enabled": false, "bots": "all", "permissions": { "addToQueue": true, "uploadLocalAudio": false } },
   "spotify":     { "enabled": false, "clientId": "…", "clientSecret": "…", "backend": "auto", "bitrate": 160, "deviceName": "…" },
   "jellyfin":    { "serverUrl": "…", "authMode": "userpass", "username": "…", "password": "…" },
@@ -205,6 +206,8 @@ interface BotStatus {
 }
 // 返回与 GET /settings 相同结构。凭据的设置状态通过 hasClientSecret / hasPassword / hasApiKey 返回。
 ```
+
+`publicUrl` 仅接受纯 HTTP(S) 站点根地址（`http(s)://host[:port]`，支持公网域名、内网 IP 与方括号 IPv6，自动去除末尾 `/`）；传入非字符串或带路径、`?`、`#`、凭据的地址会返回 `400`。传入空字符串或空白会清空配置。变更落盘后会立即触发所有在线机器人的 OpenProtocol 重宣称，用于更新或撤回 `ui:web_panel` 面板入口。
 
 `guestMode.permissions.uploadLocalAudio` 对应「上传本地音频」。新安装和旧配置缺少该字段时默认为 `false`，只有布尔值 `true` 能开启。部分更新省略该字段会保留原值，显式传入无效值会关闭上传。游客通过 `GET /api/session/me` 的 `guest.uploadLocalAudio` 读取自己的权限，访问 `GET /api/bot/settings` 仍返回 403。
 

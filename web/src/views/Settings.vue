@@ -1151,16 +1151,23 @@
     <section v-if="session.isAdmin.value" class="settings-section" v-show="activeCategory === 'bots'">
       <h2 class="section-title section-title-help">
         公开访问地址
-        <span class="help-tip">
+        <span
+          class="help-tip"
+          :class="{ open: publicUrlHelpOpen }"
+          @keydown.escape="publicUrlHelpOpen = false"
+          @focusout="onPublicUrlHelpFocusOut"
+        >
           <button
             type="button"
             class="help-tip-btn"
             aria-label="公开访问地址说明"
-            aria-describedby="public-url-help"
+            aria-controls="public-url-help"
+            :aria-expanded="publicUrlHelpOpen"
+            @click="publicUrlHelpOpen = !publicUrlHelpOpen"
           >
             <Icon icon="mdi:help-circle-outline" />
           </button>
-          <span id="public-url-help" class="help-popover" role="tooltip">
+          <span id="public-url-help" class="help-popover" role="region" aria-label="公开访问地址说明">
             生成机器人专属链接，并通过
             <a
               href="https://github.com/Dr1mH4X/tsclient-rs/blob/master/docs/open-protocol.md"
@@ -1179,18 +1186,19 @@
           autocomplete="off"
           aria-label="公开访问地址"
           class="input"
+          :disabled="!publicUrlLoaded || publicUrlSaving"
           placeholder="https://music.example.com"
         />
         <button
           type="button"
           class="btn-secondary"
-          :disabled="publicUrlSaving"
+          :disabled="!publicUrlLoaded || publicUrlSaving"
           @click="fillCurrentOrigin"
         >使用当前地址</button>
         <button
           type="button"
           class="btn-primary"
-          :disabled="publicUrlSaving"
+          :disabled="!publicUrlLoaded || publicUrlSaving"
           @click="savePublicUrl"
         >{{ publicUrlSaving ? '保存中…' : '保存' }}</button>
       </div>
@@ -1668,9 +1676,6 @@ const PROVIDER_LABELS: Record<string, string> = {
 // Empty string = "auto" (follow the fixed priority order); persisted as null.
 const defaultPlatformForm = ref('');
 const defaultSourceSaving = ref(false);
-const publicUrlForm = ref('');
-const publicUrlSaving = ref(false);
-const publicUrlMessage = ref<{ tone: 'ok' | 'warn'; text: string } | null>(null);
 const defaultSourceMessage = ref('');
 const defaultSourceMessageTone = ref<'ok' | 'warn'>('ok');
 // Only currently-enabled sources can be picked as the default.
@@ -2174,12 +2179,16 @@ async function loadIdleTimeout() {
     if (typeof res.data.publicUrl === 'string') {
       publicUrlForm.value = res.data.publicUrl;
       store.publicUrl = res.data.publicUrl;
+      publicUrlLoaded.value = true;
     }
   } catch {
     if (!subsonicLoaded.value) subsonicLoadFailed.value = true;
     if (!voiceDuckingLoaded.value) {
       voiceDuckingMessageTone.value = 'warn';
       voiceDuckingMessage.value = '语音闪避设置加载失败，请刷新页面重试';
+    }
+    if (!publicUrlLoaded.value) {
+      publicUrlMessage.value = { tone: 'warn', text: '公开访问地址加载失败，请刷新页面重试' };
     }
   } finally {
     if (!guestLoaded.value) guestMessage.value = { tone: 'warn', text: '游客设置加载失败，请刷新页面重试' };
@@ -2457,13 +2466,28 @@ async function saveAdminGroups() {
   }
 }
 
+// --- Public WebUI / OpenProtocol Panel URL ---
+const publicUrlForm = ref('');
+const publicUrlLoaded = ref(false);
+const publicUrlSaving = ref(false);
+const publicUrlHelpOpen = ref(false);
+const publicUrlMessage = ref<{ tone: 'ok' | 'warn'; text: string } | null>(null);
+
+function onPublicUrlHelpFocusOut(event: FocusEvent) {
+  const container = event.currentTarget as HTMLElement | null;
+  if (!container?.contains(event.relatedTarget as Node | null)) {
+    publicUrlHelpOpen.value = false;
+  }
+}
+
 function fillCurrentOrigin() {
+  if (!publicUrlLoaded.value) return;
   publicUrlForm.value = window.location.origin;
   publicUrlMessage.value = null;
 }
 
 async function savePublicUrl() {
-  if (publicUrlSaving.value) return;
+  if (!publicUrlLoaded.value || publicUrlSaving.value) return;
   publicUrlSaving.value = true;
   publicUrlMessage.value = null;
   try {
@@ -3292,6 +3316,7 @@ onUnmounted(() => {
 }
 
 .help-tip:hover .help-popover,
+.help-tip.open .help-popover,
 .help-tip:focus-within .help-popover {
   opacity: 1;
   visibility: visible;
@@ -3300,6 +3325,10 @@ onUnmounted(() => {
 
 .public-url-row {
   max-width: 640px;
+
+  .btn-secondary {
+    white-space: nowrap;
+  }
 }
 
 .subsection-title {

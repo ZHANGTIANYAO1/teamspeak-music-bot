@@ -80,6 +80,8 @@
 
 > **关于 `adminPassword` 和 `adminGroups`**：`adminGroups` 现已启用，用于限制管理类聊天命令只能由指定 TeamSpeak 服务器组运行（为空 = 不限制），详见 [TeamSpeak 命令权限](USAGE.md#命令权限)。`adminPassword` 仍为旧版预留字段、当前版本未使用——WebUI 鉴权改为基于数据库的用户账号系统（见 [首次配置](USAGE.md#首次配置)），无需在 `config.json` 中设置密码。
 
+> **关于 `publicUrl`**：管理员也可以在 WebUI 的「设置 → 机器人 → 公开访问地址」中填写纯 HTTP(S) 根地址（例如 `https://music.example.com` 或内网 `http://192.168.1.10:3000`），保存后立即生效并同步在线机器人的 OpenProtocol 面板入口；留空时专属链接沿用浏览器当前地址，客户端不显示面板入口。
+
 ### 反向代理部署注意事项
 
 当 WebUI 部署在反向代理（nginx / Caddy / Cloudflare 等）之后时，请务必在 `config.json` 中设置 `"trustProxy": true`：

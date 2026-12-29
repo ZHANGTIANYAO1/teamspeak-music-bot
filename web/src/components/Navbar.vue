@@ -215,8 +215,31 @@ function exitScope() {
 }
 
 function resolveBaseUrl(): string {
-  const base = store.publicUrl.trim().replace(/\/+$/, '');
-  if (base && /^https?:\/\/[^/?#\s]+$/i.test(base)) return base;
+  const trimmed = store.publicUrl.trim();
+  if (!trimmed || /[\u0000-\u001F\u007F-\u009F\s]/.test(trimmed)) {
+    return window.location.origin;
+  }
+  const candidate = trimmed.replace(/\/+$/, '');
+  const schemeMatch = /^(https?):\/\/(.*)$/i.exec(candidate);
+  if (!schemeMatch) return window.location.origin;
+  const authority = schemeMatch[2];
+  if (!authority || /[/?#@\\"'<>`^{}|]/.test(authority)) return window.location.origin;
+  if (authority.startsWith('[') && authority.includes('%')) return window.location.origin;
+  try {
+    const parsed = new URL(`${schemeMatch[1].toLowerCase()}://${authority}`);
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      !parsed.username &&
+      !parsed.password &&
+      parsed.pathname === '/' &&
+      !parsed.search &&
+      !parsed.hash
+    ) {
+      return `${parsed.protocol}//${parsed.host}`;
+    }
+  } catch {
+    // fall back to current browser origin
+  }
   return window.location.origin;
 }
 
@@ -248,7 +271,7 @@ async function tryClipboardWrite(text: string): Promise<boolean> {
 
 async function copyBotLink(id: string) {
   const bot = store.bots.find((b) => b.id === id);
-  const url = `${resolveBaseUrl()}/bot/${id}`;
+  const url = `${resolveBaseUrl()}/bot/${encodeURIComponent(id)}`;
   linkDialog.url = url;
   linkDialog.name = bot?.name ?? '机器人';
   linkDialog.copied = false;

@@ -144,6 +144,8 @@ describe("OpenProtocol payload builders", () => {
     for (const invalid of [
       "",
       "   ",
+      " https://panel.example.com/bot/1",
+      "https://panel.example.com/bot/1 ",
       "javascript:alert(1)",
       "file:///etc/passwd",
       "https://user:pass@panel.example.com/bot/1",
@@ -153,14 +155,24 @@ describe("OpenProtocol payload builders", () => {
       "https://",
       "https://:3000",
       "https://panel.example.com:99999",
+      "https://panel.example.com:80:90/bot/1",
+      "http://::1",
+      "http://2001:db8::1",
+      "http://[fe80::1%eth0]:3000/bot/1",
       "https://[not-ipv6]:3000",
+      "https://bad\"host/bot/1",
+      "https://bad<host>/bot/1",
       `https://example.com/${"a".repeat(MAX_PANEL_URL_CHARS)}`,
     ]) {
       expect(sanitizePanelUrl(invalid), invalid).toBeNull();
     }
 
+    expect(fitsWireBudget(PANEL_PLUGIN, "{}", "client")).toBe(false);
+
     expect(sanitizePanelTitle("  \u0007My Music Bot  ")).toBe("My Music Bot");
     expect(sanitizePanelTitle("   ")).toBeUndefined();
+    expect(sanitizePanelTitle(`   ${"A".repeat(30)}`)).toBe("A".repeat(30));
+    expect(sanitizePanelTitle(`${" ".repeat(35)}Bot`)).toBe("Bot");
     expect(Array.from(sanitizePanelTitle("A".repeat(50)) ?? "").length)
       .toBe(MAX_PANEL_TITLE_CHARS);
 
@@ -194,14 +206,19 @@ describe("OpenProtocol payload builders", () => {
     expect(sanitizePublicBaseUrl("http://[::1]:3000/")).toBe("http://[::1]:3000");
 
     for (const nonOrigin of [
+      "https://music.example.com /",
+      "https://music.example.com\t/",
+      "http://::1",
+      "http://192.168.1.10:3000:3000",
+      "http://[fe80::1%eth0]:3000",
       "https://music.example.com/?bot=1",
       "https://music.example.com/settings?bot=1",
       "https://music.example.com/bot/bot-1",
       "https://music.example.com/#top",
       "https://music.example.com/subpath",
     ]) {
-      expect(sanitizePublicBaseUrl(nonOrigin)).toBeNull();
-      expect(buildBotWebPanelSpec(nonOrigin, "bot-1", "My Bot")).toBeNull();
+      expect(sanitizePublicBaseUrl(nonOrigin), nonOrigin).toBeNull();
+      expect(buildBotWebPanelSpec(nonOrigin, "bot-1", "My Bot"), nonOrigin).toBeNull();
     }
   });
 });
@@ -575,5 +592,48 @@ describe("OpenProtocolManager", () => {
     manager.reset();
     await vi.advanceTimersByTimeAsync(ANNOUNCE_RETRY_DELAY_MS);
     expect(sendPluginCommand).toHaveBeenCalledTimes(3);
+  });
+
+  it("re-checks 2s announce debounce when trailing timer fires after a retry", async () => {
+    let rejectFirst!: (err: Error) => void;
+    sendPluginCommand.mockImplementationOnce(
+      () => new Promise<void>((_res, rej) => { rejectFirst = rej; }),
+    );
+    manager.scheduleAnnounce(); // t=100_000 (attempt #1 in flight)
+    expect(sendPluginCommand).toHaveBeenCalledTimes(1);
+
+    nowMs += 400; // t=100_400 -> schedules trailing for +1600ms (t=102_000)
+    manager.scheduleAnnounce();
+
+    nowMs += 200; // t=100_600 -> attempt #1 fails -> schedules 500ms retry (t=101_100)
+    rejectFirst(new Error("transient announce fail"));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    nowMs += 500; // t=101_100 -> retry fires (attempt #2)
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sendPluginCommand).toHaveBeenCalledTimes(2);
+
+    // At t=102_000 (only 900ms after retry), trailing timer fires and must defer another 1100ms.
+    nowMs += 900; // t=102_000
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(sendPluginCommand).toHaveBeenCalledTimes(2);
+
+    nowMs += 1_100; // t=103_100 (full 2000ms after retry)
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(sendPluginCommand).toHaveBeenCalledTimes(3);
+  });
+
+  it("ignores panel get_req when URL fails worst-case wire budget even for a small invokerId", async () => {
+    // 1024-byte budget boundary: fits target=1 (9 bytes shorter) but fails worst-case target=-2147483648.
+    const borderlineUrl = `https://example.com/${"/".repeat(441)}`;
+    expect(buildWebPanelAckJson({ url: borderlineUrl }, 1)).not.toBeNull();
+    expect(sanitizeSendableWebPanel({ url: borderlineUrl })).toBeNull();
+
+    config = { locale: "zh", commandPrefix: "!", webPanel: { url: borderlineUrl } };
+    await manager.handlePluginCommand(
+      makeCmd({ name: PANEL_PLUGIN, data: JSON.stringify({ v: 1, action: "get_req" }), invokerId: 1, invokerUid: "u-1" }),
+    );
+    expect(sendPluginCommand).not.toHaveBeenCalled();
   });
 });
