@@ -860,6 +860,13 @@ export class BotInstance extends EventEmitter {
     this.voiceDucking.updateSettings(settings);
   }
 
+  /** Re-announce OpenProtocol identity when capabilities (e.g. ui:web_panel) change at runtime. */
+  refreshOpenProtocol(): void {
+    if (this.connected) {
+      this.openProtocol?.scheduleAnnounce();
+    }
+  }
+
   private _startIdlePoller(): void {
     const generation = this.lifecycleGeneration;
     // 每 30 秒检查一次频道人数

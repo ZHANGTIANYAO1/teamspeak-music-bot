@@ -179,7 +179,6 @@ const dropdownOpen = ref(false);
 const selectorRef = ref<HTMLElement | null>(null);
 const togglingBots = ref<Record<string, boolean>>({});
 const linkInputRef = ref<HTMLInputElement | null>(null);
-const publicBaseUrl = ref<string | null>(null);
 
 const linkDialog = reactive({
   open: false,
@@ -216,8 +215,8 @@ function exitScope() {
 }
 
 function resolveBaseUrl(): string {
-  const base = publicBaseUrl.value;
-  if (base && /^https?:\/\//i.test(base)) return base.replace(/\/+$/, '');
+  const base = store.publicUrl.trim().replace(/\/+$/, '');
+  if (base && /^https?:\/\/[^/?#\s]+$/i.test(base)) return base;
   return window.location.origin;
 }
 
@@ -282,7 +281,7 @@ async function loadPublicBaseUrl() {
     const res = await fetch('/api/config/public-url');
     if (!res.ok) return;
     const data = (await res.json()) as { publicUrl?: string | null };
-    if (data.publicUrl) publicBaseUrl.value = data.publicUrl;
+    store.publicUrl = data.publicUrl ?? '';
   } catch {
     // ignore — fall back to window.location.origin
   }

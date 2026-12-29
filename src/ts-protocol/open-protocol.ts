@@ -308,16 +308,32 @@ export function sanitizeSendableWebPanel(
 }
 
 /**
+ * Validates and normalizes a WebUI origin URL (`http(s)://host[:port]`) for `config.publicUrl`.
+ * Accepts optional trailing slashes and LAN/IPv6 origins, but rejects paths, queries, and hashes
+ * so appending `/bot/<id>` never produces broken URLs.
+ */
+export function sanitizePublicBaseUrl(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const withoutTrailingSlash = raw.trim().replace(/\/+$/, "");
+  const sanitized = sanitizePanelUrl(withoutTrailingSlash);
+  if (!sanitized) return null;
+  const rest = sanitized.startsWith("https://") ? sanitized.slice(8) : sanitized.slice(7);
+  if (/[/?#]/.test(rest)) return null;
+  return sanitized;
+}
+
+/**
  * Derives a per-bot dedicated WebUI panel spec from `config.publicUrl`, `botId`, and `title`.
- * Returns `null` when `publicUrl` is unset, invalid, or exceeds the worst-case wire budget.
+ * Returns `null` when `publicUrl` is unset, not a valid origin, or exceeds the worst-case wire budget.
  */
 export function buildBotWebPanelSpec(
   publicUrl: string | undefined,
   botId: string,
   title?: string,
 ): OpenProtocolWebPanelSpec | null {
-  const base = (publicUrl ?? "").trim().replace(/\/+$/, "");
-  if (!base || !botId) return null;
+  if (!publicUrl || !botId) return null;
+  const base = sanitizePublicBaseUrl(publicUrl);
+  if (!base) return null;
   return sanitizeSendableWebPanel({
     url: `${base}/bot/${encodeURIComponent(botId)}`,
     title: title || APP_NAME,

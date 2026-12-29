@@ -30,6 +30,7 @@ function makeFakeBot() {
     idleTimeoutCalls: [] as number[],
     autoPauseCalls: [] as boolean[],
     voiceDuckingCalls: [] as VoiceDuckingConfig[],
+    refreshOpenProtocolCalls: 0,
     updateIdleTimeout(minutes: number) {
       this.idleTimeoutCalls.push(minutes);
     },
@@ -38,6 +39,9 @@ function makeFakeBot() {
     },
     updateVoiceDucking(settings: VoiceDuckingConfig) {
       this.voiceDuckingCalls.push({ ...settings });
+    },
+    refreshOpenProtocol() {
+      this.refreshOpenProtocolCalls += 1;
     },
   };
 }
@@ -241,6 +245,92 @@ describe("bot router /settings", () => {
     expect(config.adminGroups).toEqual([6, 8]);
     const followUp = await request(app).get("/api/bot/settings").set("Cookie", cookie);
     expect(followUp.body.adminGroups).toEqual([6, 8]);
+  });
+
+  it("GET and POST /settings validate, persist, clear publicUrl and refresh live bots OpenProtocol", async () => {
+    const initial = await request(app).get("/api/bot/settings").set("Cookie", cookie);
+    expect(initial.status).toBe(200);
+    expect(initial.body.publicUrl).toBe("");
+
+    // Rejects invalid / credentialed / non-origin / non-string URLs without mutating state.
+    for (const bad of [
+      "javascript:alert(1)",
+      "https://user:pass@music.example.com",
+      "https://bad host",
+      "https://music.example.com/?bot=123",
+      "https://music.example.com/bot/123",
+      "https://music.example.com/settings",
+      "https://music.example.com/#hash",
+      123,
+    ]) {
+      const res = await request(app)
+        .post("/api/bot/settings")
+        .set("Cookie", cookie)
+        .send({ publicUrl: bad });
+      expect(res.status).toBe(400);
+      expect(config.publicUrl).toBe("");
+    }
+    for (const bot of fakeBots) expect(bot.refreshOpenProtocolCalls).toBe(0);
+
+    // LAN IP + port origin is accepted alongside public domains.
+    const lanSaved = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ publicUrl: "http://192.168.1.10:3000/" });
+    expect(lanSaved.status).toBe(200);
+    expect(lanSaved.body.publicUrl).toBe("http://192.168.1.10:3000");
+    expect(config.publicUrl).toBe("http://192.168.1.10:3000");
+    for (const bot of fakeBots) expect(bot.refreshOpenProtocolCalls).toBe(1);
+
+    // Valid domain URL is normalized (lowercase scheme, trailing slash trimmed), persisted, and propagated.
+    const saved = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ publicUrl: "  HTTPS://music.example.com///  " });
+    expect(saved.status).toBe(200);
+    expect(saved.body.publicUrl).toBe("https://music.example.com");
+    expect(config.publicUrl).toBe("https://music.example.com");
+    expect(JSON.parse(readFileSync(configPath, "utf-8")).publicUrl).toBe("https://music.example.com");
+    for (const bot of fakeBots) expect(bot.refreshOpenProtocolCalls).toBe(2);
+
+    // Saving the same value again does not re-trigger OpenProtocol announce.
+    const unchanged = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ publicUrl: "https://music.example.com/" });
+    expect(unchanged.status).toBe(200);
+    for (const bot of fakeBots) expect(bot.refreshOpenProtocolCalls).toBe(2);
+
+    // Clearing publicUrl persists "" and triggers re-announce to withdraw ui:web_panel.
+    const cleared = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", cookie)
+      .send({ publicUrl: "   " });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.publicUrl).toBe("");
+    expect(config.publicUrl).toBe("");
+    for (const bot of fakeBots) expect(bot.refreshOpenProtocolCalls).toBe(3);
+  });
+
+  it("POST /settings forbids non-admin members with bot.manage from changing publicUrl", async () => {
+    const users = createUserStore(botDb.db);
+    const sessions = createSessionStore(botDb.db);
+    const perms = createPermissionStore(botDb.db);
+    const bob = await users.createUser("bob", "pw-bob", "member");
+    perms.setPermissions(bob.id, { capabilities: ["bot.manage"], bots: "all" });
+    const bobCookie = `${SESSION_COOKIE_NAME}=${sessions.createSession(bob.id).token}`;
+
+    const res = await request(app)
+      .post("/api/bot/settings")
+      .set("Cookie", bobCookie)
+      .send({ idleTimeoutMinutes: 99, publicUrl: "https://evil.example.com" });
+    expect(res.status).toBe(403);
+    expect(config.publicUrl).toBe("");
+    expect(config.idleTimeoutMinutes).toBe(15);
+    for (const bot of fakeBots) {
+      expect(bot.idleTimeoutCalls).toEqual([]);
+      expect(bot.refreshOpenProtocolCalls).toBe(0);
+    }
   });
 
   it("POST /settings filters invalid adminGroups entries (negative, non-integer, non-number)", async () => {

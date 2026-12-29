@@ -141,6 +141,8 @@ export const usePlayerStore = defineStore('player', {
     // Whether the admin enabled save/load queues (#119). Gates the nav entry
     // and the /saved-queues page. Fetched from /api/bot/settings (non-guest).
     savedQueuesEnabled: false,
+    // Public base URL used for per-bot dedicated links and OpenProtocol web panel.
+    publicUrl: '' as string,
 
     // Home page cache, split by source
     recommendPlaylists: { netease: [] as PlaylistItem[], qq: [] as PlaylistItem[], kugou: [] as PlaylistItem[], spotify: [] as PlaylistItem[] },

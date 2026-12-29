@@ -34,6 +34,7 @@ import {
   fitsWireBudget,
   sanitizePanelTitle,
   sanitizePanelUrl,
+  sanitizePublicBaseUrl,
   sanitizeSendableWebPanel,
   type OpenProtocolRuntimeConfig,
   type OpenProtocolTransport,
@@ -179,13 +180,29 @@ describe("OpenProtocol payload builders", () => {
     expect(sanitizeSendableWebPanel({ url: overWireUrl, title: "Bot" })).toBeNull();
   });
 
-  it("derives per-bot dedicated panel spec from publicUrl and returns null when unset", () => {
+  it("derives per-bot dedicated panel spec from origin-only publicUrl and rejects paths/queries/hashes", () => {
     expect(buildBotWebPanelSpec("", "bot-1", "Main Bot")).toBeNull();
     expect(buildBotWebPanelSpec("   ", "bot-1", "Main Bot")).toBeNull();
     expect(buildBotWebPanelSpec("https://music.example.com///", "bot 1", "My Bot")).toEqual({
       url: "https://music.example.com/bot/bot%201",
       title: "My Bot",
     });
+    expect(buildBotWebPanelSpec("http://192.168.1.10:3000/", "bot-1", "LAN Bot")).toEqual({
+      url: "http://192.168.1.10:3000/bot/bot-1",
+      title: "LAN Bot",
+    });
+    expect(sanitizePublicBaseUrl("http://[::1]:3000/")).toBe("http://[::1]:3000");
+
+    for (const nonOrigin of [
+      "https://music.example.com/?bot=1",
+      "https://music.example.com/settings?bot=1",
+      "https://music.example.com/bot/bot-1",
+      "https://music.example.com/#top",
+      "https://music.example.com/subpath",
+    ]) {
+      expect(sanitizePublicBaseUrl(nonOrigin)).toBeNull();
+      expect(buildBotWebPanelSpec(nonOrigin, "bot-1", "My Bot")).toBeNull();
+    }
   });
 });
 
